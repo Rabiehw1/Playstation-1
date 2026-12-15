@@ -30,7 +30,7 @@ SOFTWARE.
 
 /* Arcade watchdogs. The monitor decides when to kick; a board supplies the
    register. Any write to it clears the watchdog; the monitor writes 16 bits,
-   as OpenBIOS's System 573 build does. A board with no watchdog gets no-ops.
+   as Scarab BIOS's System 573 build does. A board with no watchdog gets no-ops.
 
    The 573's resets the board unless it is cleared every 350-400 ms. The
    monitor kicks it from the link's byte loops, which is where it waits

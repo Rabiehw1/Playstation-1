@@ -27,7 +27,7 @@ SOFTWARE.
 
 .include "common/hardware/hwregs.inc"
 
-/* OpenBIOS copies the shell to 0x80030000 and calls it like a function, then
+/* Scarab BIOS copies the shell to 0x80030000 and calls it like a function, then
    boots the disc once it returns. psyqo's crt0 hands main()'s return value to
    pcsx_exit(), which pauses the emulator, so the shell has its own entry: the
    same bus and bss setup, then a tail call to shelloStart(), which returns

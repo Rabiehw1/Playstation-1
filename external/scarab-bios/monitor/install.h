@@ -30,7 +30,7 @@ SOFTWARE.
 
 #include <stdint.h>
 
-#include "common/kernel/openbios.h"
+#include "common/kernel/scarabbios.h"
 #include "common/psxlibc/handlers.h"
 #include "common/syscalls/syscalls.h"
 #include "monitor/watchdog.h"
@@ -66,7 +66,7 @@ static inline uint32_t monitorBiosChecksum(void) {
 
 /* Copy the installed 0x80 general-exception trampoline down to the 0x40 cop0
    break vector so a hardware breakpoint routes through the same handler and
-   chain. Nothing is installed at 0x40 by OpenBIOS. */
+   chain. Nothing is installed at 0x40 by Scarab BIOS. */
 static inline void monitorInstallCop0BreakVector(void) {
     uint32_t *v80 = (uint32_t *)0x80;
     uint32_t *v40 = (uint32_t *)0x40;
@@ -74,8 +74,8 @@ static inline void monitorInstallCop0BreakVector(void) {
     syscall_flushCache();
 }
 
-#if defined(OPENBIOS_H2X00_MONITOR) || defined(OPENBIOS_MONITOR)
-/* Built into OpenBIOS: the slot is ours to name (kernel/vectors.s). */
+#if defined(SCARABBIOS_H2X00_MONITOR) || defined(SCARABBIOS_MONITOR)
+/* Built into Scarab BIOS: the slot is ours to name (kernel/vectors.s). */
 extern uint32_t exceptionHandlerPatchSlot4[];
 
 static inline uint32_t *monitorFindSlot(void) { return exceptionHandlerPatchSlot4; }
@@ -87,7 +87,7 @@ static inline uint32_t **monitorGetC0Table(void) { return __nugget_bios_monitorG
 
 /* The kernel exception handler as the CPU reaches it: the 0x80 vector is
    `lui k0, hi / addiu k0, k0, lo / jr k0` on the retail kernel and on
-   OpenBIOS alike. 0 if it is anything else. */
+   Scarab BIOS alike. 0 if it is anything else. */
 static inline uint32_t *monitorHandlerFromVector(void) {
     const uint32_t *v = (const uint32_t *)0x80;
     if ((v[0] >> 16) != 0x3c1a || (v[1] >> 16) != 0x275a || v[2] != 0x03400008) return 0;
@@ -96,18 +96,18 @@ static inline uint32_t *monitorHandlerFromVector(void) {
 
 /* The retail kernel's exception handler (C0 table entry 6) has four
    4-instruction patch slots at +0x70..+0xAF, between `sw v1, 0x80(k0)` at
-   +0x6C and `sw a0, 0x10(k0)` at +0xB0; OpenBIOS's copy is laid out the
+   +0x6C and `sw a0, 0x10(k0)` at +0xB0; Scarab BIOS's copy is laid out the
    same. Slot 1 is the memory card driver's, slot 2 the lightgun's; the
    monitor takes slot 4 (+0xA0), and only if the instructions around the
    slots are those and slot 4 is still four nops. Anything else: 0, and the
    monitor stays on the chain alone.
 
-   On OpenBIOS, GetC0Table runs its patch matcher on the caller, which does
+   On Scarab BIOS, GetC0Table runs its patch matcher on the caller, which does
    not know the monitor's loader and halts the machine; there the handler
-   comes from the 0x80 vector instead (the same place on OpenBIOS). OpenBIOS
+   comes from the 0x80 vector instead (the same place on Scarab BIOS). Scarab BIOS
    API 1 and up installs the slot itself, see monitorInstallSlot. */
 static inline uint32_t *monitorSlotAddress(void) {
-    uint32_t *h = isOpenBiosPresent() ? monitorHandlerFromVector() : monitorGetC0Table()[6];
+    uint32_t *h = isScarabBiosPresent() ? monitorHandlerFromVector() : monitorGetC0Table()[6];
     uintptr_t a = (uintptr_t)h;
     if ((a & 3) || (a & 0x1fffffff) >= 0x00200000 - 0xb4) return 0; /* not in main RAM */
     if (h[0x6c / 4] != 0xaf430080 || h[0xb0 / 4] != 0xaf440010) return 0;
@@ -149,21 +149,21 @@ static inline void monitorPatchSlot(uint32_t *slot) {
 enum {
     MONITOR_SLOT_NONE = 0, /* not at all: the chain entry alone */
     MONITOR_SLOT_FOUND,    /* found and patched by the monitor */
-    MONITOR_SLOT_OPENBIOS, /* installed by OpenBIOS (API 1, installExceptionSlot) */
+    MONITOR_SLOT_SCARABBIOS, /* installed by Scarab BIOS (API 1, installExceptionSlot) */
 };
 
-/* Take slot 4. OpenBIOS with API 1 and up does it for us: it knows its own
+/* Take slot 4. Scarab BIOS with API 1 and up does it for us: it knows its own
    handler, and says no if the slot is taken. Otherwise find it and patch it
-   (the retail kernel, OpenBIOS before API 1, and a monitor built into
-   OpenBIOS, which names the slot directly). */
+   (the retail kernel, Scarab BIOS before API 1, and a monitor built into
+   Scarab BIOS, which names the slot directly). */
 static inline int monitorInstallSlot(void) {
-#if !defined(OPENBIOS_H2X00_MONITOR) && !defined(OPENBIOS_MONITOR)
-    if (getOpenBiosApiVersion() >= 1) {
-        if (installOpenBiosExceptionSlot(4, monitorSlotEntry) != 0) return MONITOR_SLOT_NONE;
+#if !defined(SCARABBIOS_H2X00_MONITOR) && !defined(SCARABBIOS_MONITOR)
+    if (getScarabBiosApiVersion() >= 1) {
+        if (installScarabBiosExceptionSlot(4, monitorSlotEntry) != 0) return MONITOR_SLOT_NONE;
         /* Only for the caps and diagnostics: where it went. */
         uint32_t *h = monitorHandlerFromVector();
         s_monitorSlot = h ? h + 0xa0 / 4 : (uint32_t *)monitorSlotEntry;
-        return MONITOR_SLOT_OPENBIOS;
+        return MONITOR_SLOT_SCARABBIOS;
     }
 #endif
     uint32_t *slot = monitorFindSlot();
@@ -190,14 +190,14 @@ static inline int monitorHook(void) {
 }
 
 /* For a monitor whose resident core is copied to [start, end): zero if
-   OpenBIOS (API 1 and up) is present and its code cave does not hold that
-   range, as the RAM outside the cave is OpenBIOS's own. Nonzero otherwise,
-   including on the retail kernel and older OpenBIOS, which promise
+   Scarab BIOS (API 1 and up) is present and its code cave does not hold that
+   range, as the RAM outside the cave is Scarab BIOS's own. Nonzero otherwise,
+   including on the retail kernel and older Scarab BIOS, which promise
    nothing and where the core goes where it always has. */
 static inline int monitorCoreFitsCave(const void *start, const void *end) {
-    if (getOpenBiosApiVersion() < 1) return 1;
+    if (getScarabBiosApiVersion() < 1) return 1;
     uint32_t size;
-    uintptr_t cave = (uintptr_t)getOpenBiosCodeCave(&size);
+    uintptr_t cave = (uintptr_t)getScarabBiosCodeCave(&size);
     if (!cave) return 0;
     return (uintptr_t)start >= cave && (uintptr_t)end <= cave + size && (uintptr_t)start <= (uintptr_t)end;
 }

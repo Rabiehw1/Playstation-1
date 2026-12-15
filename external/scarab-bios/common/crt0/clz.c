@@ -42,7 +42,7 @@ SOFTWARE.
 //    time, and a single isolated call passes by luck.
 //
 // REQUIRES COP2 ENABLED (SR bit 30, CU2). Both the retail BIOS, as a side effect
-// of its shell, and OpenBIOS, which sets it deliberately for that reason, leave
+// of its shell, and Scarab BIOS, which sets it deliberately for that reason, leave
 // it on before any user code runs. Code that clears SR itself must re-enable it
 // or override this weak symbol.
 //

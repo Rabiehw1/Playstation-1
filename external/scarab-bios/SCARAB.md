@@ -21,7 +21,7 @@ Third-party parts it builds with:
 
 From [pcsx-redux/nugget](https://github.com/pcsx-redux/nugget) at commit
 `8a116567ad5202c53161266eaa2b9cc80460c689`, the version PCSX-Redux build
-30495.20261107.24 uses. Only what the BIOS build needs is kept: `openbios`, `common`,
+30495.20261107.24 uses. Only what the BIOS build needs is kept: `openbios` (here `scarabbios`), `common`,
 `monitor` (headers the kernel includes), `shello` (the boot animation), `shell` (its
 music), `modplayer`, `psyqo` (without its examples), EASTL and EABase (without tests,
 benchmarks and documentation), and the shared build files. nugget's own README is
@@ -29,11 +29,17 @@ benchmarks and documentation), and the shared build files. nugget's own README i
 
 ## Scarab's changes
 
-- `openbios/main/main.c`: the kernel's start-up banner reads
+- `scarabbios/main/main.c`: the kernel's start-up banner reads
   "PS-X Realtime Kernel Scarab BIOS" and credits OpenBIOS and Scarab.
-- `openbios/kernel/misc.c`: GetSystemInfo(2) names the kernel "Scarab BIOS".
+- `scarabbios/kernel/misc.c`: GetSystemInfo(2) names the kernel "Scarab BIOS".
+- Everywhere: the source says Scarab BIOS where nugget says OpenBIOS. The `openbios`
+  folder is `scarabbios`, `common/kernel/openbios.h` is `common/kernel/scarabbios.h`,
+  and names such as `OPENBIOS_*`, `getOpenBiosApiVersion()` and `__openbios_*` are
+  `SCARABBIOS_*`, `getScarabBiosApiVersion()` and `__scarabbios_*`. Credits, licence
+  notices, links to nugget and `scarabbios/COMPATIBILITY.md` (which lists emulators
+  that ship nugget's OpenBIOS) keep the OpenBIOS name.
 
-The eight-byte "OpenBIOS" mark near the start of the ROM (`openbios/boot/psx.s`) is
+The eight-byte "OpenBIOS" mark near the start of the ROM (`scarabbios/boot/psx.s`) is
 left as it is: tools use it to recognise this family of BIOSes.
 
 The core finds Scarab BIOS's shell call by its banner (`find_bios_shell_call` in

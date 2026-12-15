@@ -28,7 +28,7 @@ SOFTWARE.
 /* http://man7.org/linux/man-pages/man3/memset.3.html */
 
 /* Deliberately parallel to __wrap_memset in common/crt0/memory-s.s, and
- * deliberately a separate copy: openbios links this file and does not link
+ * deliberately a separate copy: scarabbios links this file and does not link
  * memory-s.s, and this one has to live in .ramtext.
  *
  * Four-word block, for the reasons set out in memory-s.s and measured by

@@ -388,7 +388,7 @@ static void idle() {
 }
 
 int main() {
-    ramsyscall_printf("*** OpenBIOS tiny shell - starting ***\n");
+    ramsyscall_printf("*** Scarab BIOS tiny shell - starting ***\n");
     int wasLocked = enterCriticalSection();
     int isPAL = (*((char *)0xbfc7ff52) == 'E');
     s_FPS = isPAL ? 50 : 60;

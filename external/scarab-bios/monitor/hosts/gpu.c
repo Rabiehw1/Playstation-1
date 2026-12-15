@@ -32,7 +32,7 @@ SOFTWARE.
 #include "common/hardware/gpu.h"
 #include "common/hardware/hwregs.h"
 #include "common/hardware/irq.h"
-#include "openbios/main/splash.h"
+#include "scarabbios/main/splash.h"
 
 static uint32_t gpuInfo(uint32_t index) {
     GPU_STATUS = 0x10000000 | index;
@@ -76,7 +76,7 @@ void getVRAM(void) {
     // care about its state from here on out.
 }
 
-/* The loaders' splash: OpenBIOS's colour bars, drawn once per vblank over a
+/* The loaders' splash: Scarab BIOS's colour bars, drawn once per vblank over a
    few frames so both interlaced fields get them. The loaders run with
    interrupts off, so this polls the VBLANK bit in I_STAT, which latches
    whatever I_MASK says. */

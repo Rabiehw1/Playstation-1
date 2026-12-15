@@ -776,7 +776,7 @@ void monitorMain(void) {
        take counter 2 as the kernel left it, for the first RUN. */
     monitorSaveTimer();
 #endif
-    psxprintf("OpenBIOS Monitor.\n");
+    psxprintf("Scarab BIOS Monitor.\n");
     transportInit();
     s_mon.ctx = 0;
     s_mon.badVaddr = 0;

@@ -43,7 +43,7 @@ struct JmpBuf;
 // that are used. The thunks are plain functions to the compiler: t1 cannot be
 // reused before the jump, the BIOS returns straight to the caller, and a call
 // in tail position stays a jump.
-// Code spread over more than one 256 MB region (OpenBIOS runs from ROM and
+// Code spread over more than one 256 MB region (Scarab BIOS runs from ROM and
 // RAM) defines NUGGET_BIOS_LONG_CALLS, so the thunks are reached through a
 // register rather than a jal. It has to be set for every object in a link or
 // for none: both forms of a thunk share one name and one COMDAT group, so the

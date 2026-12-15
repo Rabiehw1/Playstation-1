@@ -24,7 +24,7 @@ SOFTWARE.
 
 */
 
-// OOP / psyqo rewrite of the OpenBIOS tiny shell (src/mips/shell). It renders
+// OOP / psyqo rewrite of the Scarab BIOS tiny shell (src/mips/shell). It renders
 // the same intro: a cube that spins up out of a 2D square, a periodic convex
 // hull "ping", colour moods driven by CD-ROM state, and a tracker soundtrack.
 // When a bootable disc is found it plays the success/outro stings, fades to

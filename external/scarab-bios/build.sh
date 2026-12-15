@@ -22,10 +22,10 @@ cp -R "$HERE/." "$WORK/"
 # The build folder's path is mapped away so the image (whose build id covers the
 # debug information) comes out the same wherever it is built.
 MAP="-ffile-prefix-map=$WORK=/scarab-bios"
-make -C "$WORK/openbios" -j"$JOBS" PREFIX="$PREFIX" FORMAT="$FORMAT" \
+make -C "$WORK/scarabbios" -j"$JOBS" PREFIX="$PREFIX" FORMAT="$FORMAT" \
 	CC="$PREFIX-gcc $MAP" CXX="$PREFIX-g++ $MAP"
 
-BIN="$WORK/openbios/openbios.bin"
+BIN="$WORK/scarabbios/scarabbios.bin"
 if ! grep -a -q "PS-X Realtime Kernel Scarab BIOS" "$BIN"; then
 	echo "build.sh: the image has no Scarab BIOS banner" >&2
 	exit 1

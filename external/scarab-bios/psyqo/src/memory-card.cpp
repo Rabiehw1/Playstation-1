@@ -191,7 +191,7 @@ void psyqo::MemoryCard::installIrqHandler() {
     }
 }
 
-// openbios-style byte exchange: the value clocked in during the *previous*
+// scarabbios-style byte exchange: the value clocked in during the *previous*
 // transfer is already waiting in the FIFO, so read it, push the next byte, then
 // clear the error latch and acknowledge the controller interrupt.
 uint8_t psyqo::MemoryCard::exchangeByte(uint8_t out) {

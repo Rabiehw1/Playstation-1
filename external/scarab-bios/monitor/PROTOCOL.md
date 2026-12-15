@@ -26,7 +26,7 @@ Sources:
 | `monitor/hosts/` | Hosts that run the monitor on a retail BIOS kernel |
 | `monitor/hosts/retail/core/` | Resident core of the retail and cart hosts, `core.ld` |
 | `monitor/hosts/ft232h-boards.mk` | FT232H register addresses per board |
-| `openbios/` (`make MONITOR=1`) | Host that runs the monitor inside OpenBIOS |
+| `scarabbios/` (`make MONITOR=1`) | Host that runs the monitor inside Scarab BIOS |
 
 ## 1. Hosts
 
@@ -36,8 +36,8 @@ selects exactly one link (`MONITOR_LINK_ATCONS`, `MONITOR_LINK_SIO1` or
 
 | Host | Build | Kernel | Link | Console text |
 |------|-------|--------|------|--------------|
-| OpenBIOS, DTL-H2700 | `openbios`: `make BOOT=cart MONITOR=1` | OpenBIOS | ATCONS word channel | ATCONS byte channel (OpenBIOS tty) |
-| OpenBIOS, byte link | `openbios`: `make MONITOR=1 MONITOR_LINK=SIO1` or `FT232H`, `BOOT=cart` or `rom` | OpenBIOS | SIO1 or FT232H byte stream | Same stream, TTY mode |
+| Scarab BIOS, DTL-H2700 | `scarabbios`: `make BOOT=cart MONITOR=1` | Scarab BIOS | ATCONS word channel | ATCONS byte channel (Scarab BIOS tty) |
+| Scarab BIOS, byte link | `scarabbios`: `make MONITOR=1 MONITOR_LINK=SIO1` or `FT232H`, `BOOT=cart` or `rom` | Scarab BIOS | SIO1 or FT232H byte stream | Same stream, TTY mode |
 | Retail PS-EXE | `monitor/hosts/retail` | Retail BIOS | SIO1 byte stream, or FT232H with `MONITOR_LINK=FT232H` | Same stream, TTY mode |
 | Expansion ROM cart | `monitor/hosts/cart` | Retail BIOS | SIO1 byte stream | Same SIO1 stream, TTY mode |
 
@@ -77,18 +77,18 @@ The DTL-H2700 ATCONS block sits behind EXP2 at `0x1F802000`.
 - Flow control: both directions block on the STAT bits. Words the host posts
   while the monitor is not receiving stay in the channel until the next
   receive reads them.
-- Link init mirrors the OpenBIOS tty init: clear bit 0 of `ATCONS_IRQ2`, write
+- Link init mirrors the Scarab BIOS tty init: clear bit 0 of `ATCONS_IRQ2`, write
   `0x20` to `ATCONS_IRQ`, set bit 4 of `ATCONS_IRQ2`.
-- Console text: OpenBIOS (built with `OPENBIOS_INSTALL_TTY_CONSOLE`) runs its
+- Console text: Scarab BIOS (built with `SCARABBIOS_INSTALL_TTY_CONSOLE`) runs its
   tty device on the byte channel, both directions (stdout on bit 3, stdin on
   bit 4). The monitor never reads or writes the byte channel. The monitor's
-  start-up banner `OpenBIOS Monitor.` goes out on the byte channel.
+  start-up banner `Scarab BIOS Monitor.` goes out on the byte channel.
 - Max LEN: 65535 (the u16 field). The command loop still limits small
   commands to 16 payload words (section 5).
 - Checksum: a received CKSUM of `0x00000000` is accepted without verifying.
 - No line rate: SET_BAUD answers `ERROR(EBADCMD)`.
 - The bus must address EXP2 as a 16-bit device: the monitor build of
-  OpenBIOS writes `DEV8_CTRL` (`0x1F80101C`) as `0x81022` instead of the
+  Scarab BIOS writes `DEV8_CTRL` (`0x1F80101C`) as `0x81022` instead of the
   retail `0x80777`. With the 8-bit setting each word access splits into two
   byte cycles and the word channel does not respond.
 
@@ -131,7 +131,7 @@ The DTL-H2700 ATCONS block sits behind EXP2 at `0x1F802000`.
 - Console text, host -> PS1: non-zero bytes the monitor sees while hunting
   for a frame are counted and discarded. There is no stdin on this link.
 - The retail and cart hosts do not call `monitorMain()`, so no banner is
-  printed (section 12.5). OpenBIOS on a byte link prints the banner as
+  printed (section 12.5). Scarab BIOS on a byte link prints the banner as
   console text on the link (section 12.2).
 - Max LEN: `TRANSPORT_STREAM_MAX_LEN` = 4112 words (an 8 KiB payload plus 16
   header words).
@@ -580,7 +580,7 @@ It uses the frame checksum's sums (section 3): the region is read as
 16-bit little-endian words in address order, `s1` and `s2` are 32-bit and
 wrap, each is reduced mod 65535 at the end, and `s2` is the high half. The
 frame checksum's substitution of `0xFFFFFFFF` for 0 does not apply. On the
-DTL-H2700 the region is the flash image, which also holds the OpenBIOS
+DTL-H2700 the region is the flash image, which also holds the Scarab BIOS
 monitor at `0xBFC40000`.
 
 HELLO is sent each time the monitor is entered through `break 4, 1`, which in
@@ -803,40 +803,40 @@ at the computed next PC; no protocol change is needed for that.
 
 ## 12. Bootstrap
 
-### 12.1 OpenBIOS on the DTL-H2700 (ATCONS)
+### 12.1 Scarab BIOS on the DTL-H2700 (ATCONS)
 
-- Build: `make BOOT=cart MONITOR=1` in `openbios/`, with `MONITOR_LINK` at
+- Build: `make BOOT=cart MONITOR=1` in `scarabbios/`, with `MONITOR_LINK` at
   its default, `ATCONS`. This defines
-  `OPENBIOS_H2X00_MONITOR` and `MONITOR_LINK_ATCONS`, strips the shell and
+  `SCARABBIOS_H2X00_MONITOR` and `MONITOR_LINK_ATCONS`, strips the shell and
   CD-ROM boot, installs the tty console on ATCONS, shows an inverted splash
   screen, and links `ROM_BASE = 0xBFC40000`, `ROM_SIZE = 0x20000`,
   entry `_h2700_hook`.
-- Flash image: `openbios/h2700/flash/mkimage.py <stock> <elf> <out>` takes a
+- Flash image: `scarabbios/h2700/flash/mkimage.py <stock> <elf> <out>` takes a
   512 KiB H2700 flash image, checks for the stock entry jump
   (`j 0xBFC07180`) at `0xBFC00414`, places the monitor at flash offset
   `0x40000` (`0xBFC40000`), and replaces the entry jump with `j` to the
-  monitor's entry point. `openbios/h2700/flash` is a flash programmer that
+  monitor's entry point. `scarabbios/h2700/flash` is a flash programmer that
   runs as a target under a RAM-resident monitor.
 - Boot select: `_h2700_hook` reads the reset-mode byte at `0x1F802040`
-  (`DTLH_DIPSW`). Value 7 jumps to OpenBIOS `_reset`; any other value jumps
+  (`DTLH_DIPSW`). Value 7 jumps to Scarab BIOS `_reset`; any other value jumps
   to the stock BIOS at `0xBFC07180`. The host selects the monitor by the
   reset mode it sets.
-- OpenBIOS cold-initialises as the kernel, then `main()` calls
+- Scarab BIOS cold-initialises as the kernel, then `main()` calls
   `monitorMain()` in place of the shell and game boot.
 - RAM build: `MONITOR_ROM_BASE=0x80020000 MONITOR_ENTRYPOINT=_reset` links
   the same monitor into main RAM, to be loaded and started by any loader.
   Targets then load at `0x80010000`, below it.
 
-### 12.2 OpenBIOS on a byte link (SIO1, FT232H)
+### 12.2 Scarab BIOS on a byte link (SIO1, FT232H)
 
 - Build: `make MONITOR=1 MONITOR_LINK=SIO1` or `MONITOR_LINK=FT232H` in
-  `openbios/`, with `BOOT=cart` (`psx-bios-as-cart.ld`) or `BOOT=rom`
-  (`psx-bios.ld`, the default). This defines `OPENBIOS_MONITOR` and
+  `scarabbios/`, with `BOOT=cart` (`psx-bios-as-cart.ld`) or `BOOT=rom`
+  (`psx-bios.ld`, the default). This defines `SCARABBIOS_MONITOR` and
   `MONITOR_LINK_SIO1` or `MONITOR_LINK_FT232H`, strips the shell and CD-ROM
-  boot, and links OpenBIOS where that `BOOT` setting normally puts it.
+  boot, and links Scarab BIOS where that `BOOT` setting normally puts it.
   `MONITOR_SIO1_RELOAD` (default 18) sets the initial SIO1 rate;
   `MONITOR_FT232H_BOARD` selects the FT232H addresses (section 2.3).
-- OpenBIOS cold-initialises as the kernel. In place of the shell and game
+- Scarab BIOS cold-initialises as the kernel. In place of the shell and game
   boot it initialises the link, installs `sio1-tty.c` as the kernel `tty`
   device so console text goes out on the link, and calls `monitorMain()`.
   The banner goes out as console text.
@@ -856,11 +856,11 @@ at the computed next PC; no protocol change is needed for that.
   - A SIO1 loader already on the console (for example Unirom) uploads and
     runs the EXE. The monitor then takes over SIO1.
 - `main()` installs the core and enters the monitor (section 12.5), except
-  on OpenBIOS with API version 1 or later (section 12.8):
-  - OpenBIOS with the monitor built in: nothing is copied or installed;
+  on Scarab BIOS with API version 1 or later (section 12.8):
+  - Scarab BIOS with the monitor built in: nothing is copied or installed;
     `main()` executes `break 4, 1` before touching interrupts, and the
-    OpenBIOS monitor answers with HELLO.
-  - OpenBIOS without it: the core's link range `[__core_start, __core_end)`
+    Scarab BIOS monitor answers with HELLO.
+  - Scarab BIOS without it: the core's link range `[__core_start, __core_end)`
     must lie inside `getCodeCave()`. If it does not, the loader prints both
     ranges on the kernel tty and a line of console text on the link, and
     halts.
@@ -888,7 +888,7 @@ at the computed next PC; no protocol change is needed for that.
 ### 12.4a Konami System 573 and GV (SIO1)
 
 - `MONITOR_PLATFORM=sys573` or `gv` (`monitor/hosts/platforms.mk`) on the
-  retail host builds it for those boards. OpenBIOS `BOARD=system573
+  retail host builds it for those boards. Scarab BIOS `BOARD=system573
   MONITOR=1 MONITOR_LINK=SIO1` selects `sys573` itself. `exe2sys573` turns
   the retail host's PS-EXE into a flash image for the onboard flash or a
   PCMCIA card.
@@ -921,7 +921,7 @@ The retail and cart hosts run in two stages: a loader, then a resident core.
 - Both loaders embed the core image and link against the core's ELF for its
   symbols.
 - The loader's `main()`: enters the critical section, writes 0 to `I_MASK`
-  and `I_STAT`, draws the OpenBIOS colour bars (polling VBLANK in `I_STAT`),
+  and `I_STAT`, draws the Scarab BIOS colour bars (polling VBLANK in `I_STAT`),
   copies the core to `0x8000C160` and flushes the instruction cache,
   computes the BIOS checksum, initialises the link, installs the tty device,
   hooks the kernel (section 12.6), and executes `break 4, 1`.
@@ -933,9 +933,9 @@ The retail and cart hosts run in two stages: a loader, then a resident core.
 - The loader does not call `monitorMain()`: there is no banner, and the
   monitor's state starts from the core's zeroed bss.
 
-### 12.6 Monitor start (OpenBIOS) and kernel hook
+### 12.6 Monitor start (Scarab BIOS) and kernel hook
 
-OpenBIOS calls `monitorMain()`:
+Scarab BIOS calls `monitorMain()`:
 
 1. Prints the banner on the kernel tty (the ATCONS byte channel, or console
    text on a byte link).
@@ -946,7 +946,7 @@ OpenBIOS calls `monitorMain()`:
 6. Executes `break 4, 1`: the handler sends HELLO and enters the command
    loop in exception context.
 
-Hooking the kernel (`monitorHook()` in `install.h`, shared by OpenBIOS and
+Hooking the kernel (`monitorHook()` in `install.h`, shared by Scarab BIOS and
 the retail and cart loaders):
 
 1. Installs the monitor's handler at priority 0 on the kernel's chain
@@ -960,14 +960,14 @@ the retail and cart loaders):
 
 Finding the slot:
 
-- Monitor built into OpenBIOS (sections 12.1, 12.2): OpenBIOS's own
+- Monitor built into Scarab BIOS (sections 12.1, 12.2): Scarab BIOS's own
   `exceptionHandlerPatchSlot4`, with no further check.
-- Retail loader on OpenBIOS with API version 1 or later: OpenBIOS writes
+- Retail loader on Scarab BIOS with API version 1 or later: Scarab BIOS writes
   the slot, through `installExceptionSlot(4, ...)` (section 12.8).
 - Otherwise, retail and cart loaders: the handler address comes from B0 `0x56`
-  (GetC0Table), entry 6, on a retail kernel. On OpenBIOS it is decoded from
+  (GetC0Table), entry 6, on a retail kernel. On Scarab BIOS it is decoded from
   the `0x80` vector (`lui k0, hi / addiu k0, k0, lo / jr k0`) instead,
-  because OpenBIOS's GetC0Table checks the code at its caller against known
+  because Scarab BIOS's GetC0Table checks the code at its caller against known
   patch hashes and halts the machine on an unknown one ("Couldn't find C0
   patch hash ... Stopping."). If the vector is not that sequence, no slot.
 - The slot is used only if the handler is word-aligned in main RAM, the word
@@ -992,18 +992,18 @@ Finding the slot:
    WRITE_MEM, GET_REGS, SET_REG, SET_BP, CLR_BP; then CONT, or LOAD and RUN
    the next program.
 
-### 12.8 OpenBIOS API
+### 12.8 Scarab BIOS API
 
-OpenBIOS stores its API entry in A0 table entry `0x0B` with bit 0 set; a
+Scarab BIOS stores its API entry in A0 table entry `0x0B` with bit 0 set; a
 retail kernel has a word-aligned function pointer there. A caller jumps to
 the entry with bit 0 cleared and the function index in `t1`. Wrappers are in
-`common/kernel/openbios.h`; each returns 0, -1 or NULL without calling
-anything when OpenBIOS is absent or older than the version that added it.
+`common/kernel/scarabbios.h`; each returns 0, -1 or NULL without calling
+anything when Scarab BIOS is absent or older than the version that added it.
 
 | Index | Call | Version | Returns |
 |-------|------|---------|---------|
-| 0 | `getOpenBiosApiVersion()` | 0 | the API version (1) |
-| 1 | `getOpenBiosBuildId()` | 0 | the build id |
+| 0 | `getScarabBiosApiVersion()` | 0 | the API version (1) |
+| 1 | `getScarabBiosBuildId()` | 0 | the build id |
 | 2 | `getMonitor()` | 1 | nonzero if the monitor is built in |
 | 3 | `installExceptionSlot(slot, fn)` | 1 | 0, or nonzero with nothing written |
 | 4 | `getCodeCave(&size)` | 1 | `0x8000C160`, size `0x1E20` |
@@ -1011,7 +1011,7 @@ anything when OpenBIOS is absent or older than the version that added it.
 - `installExceptionSlot` takes slot 1 to 4. If the slot is four nops it
   writes `lui at, hi / ori at, at, lo / jalr at / nop` calling `fn`, with
   interrupts masked, then flushes the instruction cache.
-- The code cave is `0x8000C160..0x8000DF80`. OpenBIOS never uses it, and its
+- The code cave is `0x8000C160..0x8000DF80`. Scarab BIOS never uses it, and its
   link scripts fail the build if its kernel data would reach it.
 - The dispatcher does not bound `t1`: an index past the table of the running
   version jumps through whatever follows it. Check the version first.

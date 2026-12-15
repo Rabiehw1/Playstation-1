@@ -211,7 +211,7 @@ class MemoryCard {
     // -- Transport selection -----------------------------------------------
     // The driver has two interchangeable transports for a single sector:
     //   * an interrupt-driven state machine (the default, modelled on the
-    //     retail BIOS / openbios sio0 driver), and
+    //     retail BIOS / scarabbios sio0 driver), and
     //   * a synchronous busy-polled transport (kept as a proven fallback).
     // If the IRQ transport ever misbehaves on a particular setup, flip this to
     // false to fall back to polling without touching anything else.
@@ -234,7 +234,7 @@ class MemoryCard {
     void finishTransfer(Error result);
     StepResult readStep();
     StepResult writeStep();
-    uint8_t exchangeByte(uint8_t out);  // openbios-style: read previous, send next, ack
+    uint8_t exchangeByte(uint8_t out);  // scarabbios-style: read previous, send next, ack
     Error irqTransferBlocking(Action action, Port port, uint16_t sector, void *readBuf, const void *writeBuf);
     // Asynchronous whole-transfer retry, mirroring the blocking *Retried path:
     // re-issues a transient-failed callback transfer up to c_maxAttempts times

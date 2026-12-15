@@ -415,13 +415,13 @@ void Core::define_option(const std::string &key, const std::string &label, const
 		s.fallback = "hardware_gl";
 		s.live = false;
 	}
-	// The BIOS is always the built-in OpenBIOS (see external/UPSTREAM.txt).
+	// The BIOS is always the built-in Scarab BIOS (see external/UPSTREAM.txt).
 	if (key.find("override_bios") != std::string::npos)
 	{
 		s.control = Control::ReadOnly;
-		s.choices = {{"disabled", "Built-in OpenBIOS"}};
+		s.choices = {{"disabled", "Built-in Scarab BIOS"}};
 		s.fallback = "disabled";
-		s.help = "Scarab always uses the built-in OpenBIOS, an open-source replacement for the console's BIOS.";
+		s.help = "Scarab always uses the built-in Scarab BIOS, an open-source replacement for the console's BIOS.";
 	}
 	settings->define(s);
 	option_keys.push_back(key);

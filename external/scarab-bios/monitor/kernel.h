@@ -31,7 +31,7 @@ SOFTWARE.
 
 /* The monitor reaches the kernel only through what the retail BIOS kernel also
    provides: the table of tables at 0x100, the RAM size word at 0x60, and the
-   A0/B0/C0 calls in common/syscalls. OpenBIOS lays these out identically, so the
+   A0/B0/C0 calls in common/syscalls. Scarab BIOS lays these out identically, so the
    same monitor runs on either. __globals and __globals60 are the host's linker
    symbols for those two addresses, and psxprintf is the host's printf. */
 

@@ -2,7 +2,7 @@
 
 Nugget is a collection of bare-metal libraries, runtime pieces, and example projects for
 the original PlayStation. It is the home of [PSYQo](psyqo/README.md), an object-oriented
-C++ SDK for the console, and of [OpenBIOS](openbios/README.md), a from-scratch
+C++ SDK for the console, and of [OpenBIOS](scarabbios/README.md), a from-scratch
 reimplementation of Sony's BIOS.
 
 It is built to be consumed as a submodule, so a project can pull in only the parts it

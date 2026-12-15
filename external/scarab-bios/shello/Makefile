@@ -16,7 +16,7 @@ CPPFLAGS = -Werror
 endif
 CXXFLAGS = -std=c++20
 
-# The OpenBIOS shell is copied to and entered at 0x80030000 by startShell().
+# The Scarab BIOS shell is copied to and entered at 0x80030000 by startShell().
 # Unpacked, link it there. Packed (PACK_SHELL=true, as for the cart), the
 # packer's stub sits at 0x80030000 and unpacks the shell to the default
 # 0x80010000, clear of the compressed data, like the C shell.
@@ -31,8 +31,8 @@ include ../psyqo/psyqo.mk
 blip.o: ../shell/blip.hit
 	cd $(dir $<) && $(PREFIX)-objcopy -I binary --set-section-alignment .data=4 --rename-section .data=.rodata,alloc,load,readonly,data,contents -O $(FORMAT) -B mips $(notdir $<) $(CURDIR)/$@
 
-# OpenBIOS embeds the shell as a raw image it copies to 0x80030000 and calls.
-# The symbols are named after the C shell's, so openbios links either one.
+# Scarab BIOS embeds the shell as a raw image it copies to 0x80030000 and calls.
+# The symbols are named after the C shell's, so scarabbios links either one.
 ifeq ($(PACK_SHELL),true)
 shello.bin: shello.ps-exe
 	../../../ps1-packer shello.ps-exe -tload 0x80030000 -raw -o shello.bin

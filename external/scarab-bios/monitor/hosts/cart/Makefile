@@ -14,10 +14,10 @@ SRCS = \
 main.c \
 host-tty.c \
 ../gpu.c \
-../openbios-splash.c \
+../scarabbios-splash.c \
 
-# The loader shows OpenBIOS's colour bars before installing the monitor.
-CPPFLAGS += -DOPENBIOS_SHOW_SPLASH_SCREEN
+# The loader shows Scarab BIOS's colour bars before installing the monitor.
+CPPFLAGS += -DSCARABBIOS_SHOW_SPLASH_SCREEN
 
 # The resident half is the retail host's core, copied into the cave by main.c.
 CORE = ../retail/core

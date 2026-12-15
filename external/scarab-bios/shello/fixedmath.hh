@@ -35,7 +35,7 @@ SOFTWARE.
 #include "psyqo/trigonometry.hh"
 #include "psyqo/vector.hh"
 
-// The OpenBIOS shell does all of its 3D in a bespoke 8.24 fixed point format,
+// The Scarab BIOS shell does all of its 3D in a bespoke 8.24 fixed point format,
 // with ONE == 2^24, angles measured in units of 2048 to the full turn, and a
 // cosine table seeded by the same recurrence psyqo's Trig uses. That maps
 // exactly onto psyqo's templated fixed point: FixedPoint<24> is the 8.24 type,

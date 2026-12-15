@@ -33,11 +33,11 @@ SOFTWARE.
    addresses in the Makefiles. Interrupts go off for good first; a program
    the monitor runs gets its SR from RUN.
 
-   On OpenBIOS (API 1 and up) built with the monitor, that monitor already
+   On Scarab BIOS (API 1 and up) built with the monitor, that monitor already
    owns the link and the exception path: the loader installs nothing and
    hands over to it with `break 4, 1`, which it answers with HELLO. On
-   OpenBIOS without it, the core must fit the code cave OpenBIOS reserves,
-   and OpenBIOS patches the exception handler's slot. */
+   Scarab BIOS without it, the core must fit the code cave Scarab BIOS reserves,
+   and Scarab BIOS patches the exception handler's slot. */
 #include <stdint.h>
 
 #include "common/hardware/hwregs.h"
@@ -79,7 +79,7 @@ static uint32_t vectorTarget(const volatile uint32_t *v) {
 int main(void) {
     /* Before touching anything: the resident monitor takes the break
        wherever it comes from, whatever the interrupt state. */
-    if (getOpenBiosMonitor()) monitorEnter();
+    if (getScarabBiosMonitor()) monitorEnter();
 
     enterCriticalSection();
     IMASK = 0;
@@ -90,17 +90,17 @@ int main(void) {
        the kernel set it. */
     monitorWatchdogKick();
 
-    /* Outside the cave the RAM is OpenBIOS's own, and the core only runs
+    /* Outside the cave the RAM is Scarab BIOS's own, and the core only runs
        where it is linked: stop rather than write over the kernel. Say so on
        the kernel tty, and as console text on the link (the SIO1 tty device
        lives in the core, so not through printf). */
     if (!monitorCoreFitsCave(__core_start, __core_end)) {
         uint32_t size;
-        void *cave = getOpenBiosCodeCave(&size);
-        ramsyscall_printf("monitor: core %p..%p is outside the OpenBIOS code cave %p+%x, not installed\n", __core_start,
+        void *cave = getScarabBiosCodeCave(&size);
+        ramsyscall_printf("monitor: core %p..%p is outside the Scarab BIOS code cave %p+%x, not installed\n", __core_start,
                           __core_end, cave, size);
         linkInit();
-        for (const char *m = "monitor: core outside the OpenBIOS code cave, not installed\n"; *m; m++) linkPutByte(*m);
+        for (const char *m = "monitor: core outside the Scarab BIOS code cave, not installed\n"; *m; m++) linkPutByte(*m);
         for (;;);
     }
 
@@ -147,7 +147,7 @@ int main(void) {
     uint32_t target = vectorTarget(v80);
 #ifdef MONITOR_PLATFORM_SYS573
     if (!inKernelRam(target)) {
-        uint32_t h = isOpenBiosPresent() ? 0 : (uint32_t)monitorGetC0Table()[6];
+        uint32_t h = isScarabBiosPresent() ? 0 : (uint32_t)monitorGetC0Table()[6];
         if (!(h & 3) && inKernelRam(h)) {
             v80[0] = 0x3c1a0000 | ((h + 0x8000) >> 16); /* lui k0, hi */
             v80[1] = 0x275a0000 | (h & 0xffff);         /* addiu k0, k0, lo */
@@ -161,6 +161,6 @@ int main(void) {
     }
 #endif
 
-    if (monitorHook() == MONITOR_SLOT_OPENBIOS) ramsyscall_printf("monitor: slot 4 installed by OpenBIOS\n");
+    if (monitorHook() == MONITOR_SLOT_SCARABBIOS) ramsyscall_printf("monitor: slot 4 installed by Scarab BIOS\n");
     monitorEnter();
 }

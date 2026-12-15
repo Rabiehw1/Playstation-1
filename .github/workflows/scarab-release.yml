@@ -1,0 +1,322 @@
+name: Scarab release
+
+# Every push to main becomes a release, tagged v<series>.<run number>
+# (series in .github/release-series), with a manifest Arcadia installs from.
+# Scarab is Windows-only: the Beetle PSX HW core is cross-built with MinGW-w64
+# (as scarab-core.dll), the front end with MSVC.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: scarab-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    permissions:
+      contents: write
+    name: Tag version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        sparse-checkout: .github
+    - name: Create tag
+      id: version
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        series=$(tr -d ' \n' < .github/release-series)
+        version="${series}.${{ github.run_number }}"
+        tag="v${version}"
+        if ! existing=$(gh api "repos/${{ github.repository }}/git/ref/tags/${tag}" \
+                          --jq .object.sha 2>/dev/null); then
+          existing=""
+        fi
+        if [ -z "$existing" ]; then
+          gh api "repos/${{ github.repository }}/git/refs" \
+            -f ref="refs/tags/${tag}" -f sha="${{ github.sha }}" > /dev/null
+        elif [ "$existing" != "${{ github.sha }}" ]; then
+          echo "::error::tag ${tag} already points at ${existing}"
+          exit 1
+        fi
+        echo "version=${version}" >> "$GITHUB_OUTPUT"
+        echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+        echo "Scarab ${version} (${tag})" >> "$GITHUB_STEP_SUMMARY"
+
+  core:
+    name: Build the core (Beetle PSX HW)
+    needs: tag
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        ref: ${{ needs.tag.outputs.tag }}
+        sparse-checkout: external/beetle-psx
+
+    - name: Install MinGW-w64
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix
+
+    - name: Build
+      working-directory: external/beetle-psx
+      run: |
+        make -j"$(nproc)" platform=win HAVE_HW=1 SCARAB=1 \
+          CC=x86_64-w64-mingw32-gcc-posix CXX=x86_64-w64-mingw32-g++-posix
+        mkdir -p ../../core
+        cp mednafen_psx_hw_libretro.dll ../../core/scarab-core.dll
+
+    - name: Check the core
+      run: |
+        # Only Windows' own DLLs: the MinGW runtime is linked in.
+        deps=$(x86_64-w64-mingw32-objdump -p core/scarab-core.dll | awk '/DLL Name/ { print tolower($3) }' | sort)
+        echo "$deps"
+        for d in $deps; do
+          case "$d" in
+            kernel32.dll|msvcrt.dll|opengl32.dll|user32.dll|gdi32.dll|winmm.dll|advapi32.dll|shell32.dll|ole32.dll|ws2_32.dll) ;;
+            *) echo "::error::scarab-core.dll needs $d"; exit 1 ;;
+          esac
+        done
+        x86_64-w64-mingw32-objdump -p core/scarab-core.dll | grep -q "retro_run" || { echo "::error::no libretro entry points"; exit 1; }
+        # The built-in OpenBIOS only: no BIOS file is ever looked for.
+        grep -a -q "Using the built-in OpenBIOS" core/scarab-core.dll
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: scarab-core
+        path: core/scarab-core.dll
+
+  windows:
+    name: Build Windows x86-64
+    needs: [tag, core]
+    runs-on: windows-2025
+    env:
+      VERSION: ${{ needs.tag.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        ref: ${{ needs.tag.outputs.tag }}
+
+    - uses: ilammy/msvc-dev-cmd@v1
+      with:
+        arch: x64
+
+    - name: Restore vcpkg packages
+      id: vcpkg-cache
+      uses: actions/cache@v4
+      with:
+        path: C:\vcpkg\installed
+        key: scarab-vcpkg-x64-windows-sdl2-v1
+
+    - name: Install dependencies (SDL2)
+      if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+      run: C:\vcpkg\vcpkg.exe install sdl2 --triplet x64-windows
+
+    - name: Configure
+      run: >
+        cmake -B build -G Ninja
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
+        -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+        -DVCPKG_TARGET_TRIPLET=x64-windows
+        "-DSCARAB_VERSION=${{ env.VERSION }}"
+        "-DSCARAB_COMMIT=${{ github.sha }}"
+
+    - name: Build
+      run: cmake --build build --parallel
+
+    - name: Check the build answers to its version
+      shell: bash
+      run: |
+        test -f build/bin/scarab.exe
+        grep -a -q -F "${VERSION}" build/bin/scarab.exe
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: scarab-core
+        path: build/bin
+
+    - name: Get gamecontrollerdb.txt
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        repository: mdqinc/SDL_GameControllerDB
+        sparse-checkout: |
+          gamecontrollerdb.txt
+          LICENSE
+        sparse-checkout-cone-mode: false
+        path: gcdb
+
+    - name: Package
+      shell: pwsh
+      run: |
+        $pkg = Join-Path (Get-Location) "package"
+        $licenses = Join-Path $pkg "licenses"
+        New-Item -ItemType Directory -Force -Path $licenses, "$pkg\data" | Out-Null
+        Copy-Item build\bin\scarab.exe, build\bin\scarab-core.dll -Destination $pkg
+        Copy-Item build\bin\data\* -Destination "$pkg\data" -Recurse
+        if (-not (Test-Path "$pkg\data\fonts\MaterialSymbolsOutlined_Filled-Regular.ttf")) { throw "menu icon font missing" }
+        Copy-Item C:\vcpkg\installed\x64-windows\bin\SDL2.dll -Destination $pkg
+        Copy-Item "C:\vcpkg\installed\x64-windows\share\sdl2\copyright" "$licenses\sdl2-LICENSE.txt"
+        Copy-Item external\beetle-psx\COPYING "$licenses\beetle-psx-COPYING.txt"
+        Copy-Item external\beetle-psx\rhi\COPYING.parallel-psx "$licenses\parallel-psx-COPYING.txt"
+        Copy-Item external\beetle-psx\deps\openbios\LICENSE.txt "$licenses\openbios-LICENSE.txt"
+        Copy-Item external\beetle-psx\deps\lightrec\COPYING "$licenses\lightrec-COPYING.txt"
+        Copy-Item external\beetle-psx\deps\lightning\COPYING.LESSER "$licenses\lightning-COPYING.LESSER.txt"
+        Copy-Item gcdb\LICENSE "$licenses\SDL_GameControllerDB-LICENSE.txt"
+        Copy-Item external\imgui\LICENSE.txt "$licenses\imgui-LICENSE.txt"
+        Copy-Item external\stb\LICENSE "$licenses\stb-LICENSE.txt"
+        Copy-Item data\fonts\*LICENSE* "$licenses\" -ErrorAction SilentlyContinue
+        Copy-Item gcdb\gamecontrollerdb.txt $pkg
+        Copy-Item LICENSE "$pkg\LICENSE.txt"
+        Copy-Item README.md $pkg
+
+        # The Visual C++ runtime, app-local, so no Redistributable install is needed.
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+        $crt = Get-ChildItem -Directory "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT" |
+          Where-Object { $_.FullName -notmatch '\\onecore\\' } |
+          Sort-Object FullName | Select-Object -Last 1
+        if (-not $crt) { throw "Visual C++ runtime DLLs not found under $vs" }
+        Copy-Item -Path "$($crt.FullName)\*.dll" -Destination $pkg
+        Get-ChildItem $pkg | ForEach-Object { $_.Name }
+
+        Push-Location $pkg
+        7z a "..\scarab-$env:VERSION-windows-x86_64.zip" .
+        Pop-Location
+
+        # Debug symbols, as a separate download, for reading crash and hang dumps.
+        $pdbs = Get-ChildItem build\bin -Filter *.pdb
+        if (-not ($pdbs | Where-Object Name -eq "scarab.pdb")) { throw "scarab.pdb was not produced" }
+        7z a "scarab-$env:VERSION-windows-x86_64-symbols.zip" $pdbs.FullName
+
+    - name: Start-up test on Windows
+      shell: pwsh
+      run: |
+        # The core loads and lists its options (no game, no graphics needed).
+        $process = Start-Process -FilePath .\package\scarab.exe -ArgumentList @('--list-settings', '--config-dir', 'cfg') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput settings.json
+        if ($process.ExitCode -ne 0) { throw "--list-settings exited with $($process.ExitCode)" }
+        $settings = Get-Content settings.json -Raw | ConvertFrom-Json
+        $core = @($settings | Where-Object section -eq 'Core-Scarab')
+        Write-Host "$($settings.Count) settings, $($core.Count) from the core"
+        if ($core.Count -lt 50) { throw "the core's options are missing" }
+
+        # A missing game is reported as such.
+        $process = Start-Process -FilePath .\package\scarab.exe -ArgumentList @('--headless', '--frames', '10', '--config-dir', 'cfg', 'no-such-game.cue') -WindowStyle Hidden -Wait -PassThru
+        if ($process.ExitCode -ne 3) { throw "Expected missing game exit code 3, got $($process.ExitCode)" }
+        $session = Get-Content cfg\last-session.json -Raw | ConvertFrom-Json
+        if ($session.state -ne 'failed') { throw "last-session.json says $($session.state)" }
+        exit 0
+
+    - name: Render test on Windows (Mesa's software OpenGL)
+      shell: pwsh
+      run: |
+        # The runner has no GPU: Mesa's llvmpipe stands in for the graphics driver, beside
+        # a copy of the package (it is not shipped). The test program draws a picture and
+        # turns the background blue while Cross is held.
+        $ErrorActionPreference = 'Stop'
+        gh release download --repo pal1000/mesa-dist-win --pattern '*-release-msvc.7z' --dir mesa
+        if ($LASTEXITCODE -ne 0) {
+          Write-Host "::warning::Mesa could not be downloaded; render test skipped"
+          exit 0
+        }
+        $archive = Get-ChildItem mesa -Filter *.7z | Select-Object -First 1
+        if (-not $archive) { Write-Host "::warning::no Mesa archive; render test skipped"; exit 0 }
+        7z x $archive.FullName -omesa\x > $null
+        New-Item -ItemType Directory -Force -Path test | Out-Null
+        Copy-Item package\* test -Recurse
+        Copy-Item mesa\x\x64\*.dll test
+        $env:GALLIUM_DRIVER = 'llvmpipe'
+        $process = Start-Process -FilePath .\test\scarab.exe -ArgumentList @('--headless', '--frames', '240', '--dump', 'frames', '--dump-every', '60', '--input', '150:X:60', '--config-dir', 'rcfg', 'tests\hello\hello.exe') -WindowStyle Hidden -Wait -PassThru
+        Get-Content rcfg\scarab.log | Select-Object -First 40
+        if ($process.ExitCode -ne 0) { throw "the test program run exited with $($process.ExitCode)" }
+        if (-not (Select-String -Path rcfg\scarab.log -Pattern "Using the built-in OpenBIOS" -Quiet)) { throw "the built-in OpenBIOS was not used" }
+        if (-not (Select-String -Path rcfg\scarab.log -Pattern "hardware rendering \(OpenGL\)" -Quiet)) { throw "hardware rendering did not start" }
+        Add-Type -AssemblyName System.Drawing
+        function Pixel($file) { $b = [System.Drawing.Bitmap]::FromFile((Resolve-Path $file)); $p = $b.GetPixel(5, 5); $b.Dispose(); return $p }
+        $before = Pixel 'frames\frame000120.png'
+        $held = Pixel 'frames\frame000180.png'
+        Write-Host "background $($before.R),$($before.G),$($before.B); with Cross held $($held.R),$($held.G),$($held.B)"
+        if ($before.B -gt 40 -or $held.B -lt 100) { throw "the picture or the controller did not come through" }
+
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: scarab-test-frames
+        path: frames
+        if-no-files-found: ignore
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: scarab-windows-x86_64
+        path: |
+          scarab-${{ env.VERSION }}-windows-x86_64.zip
+          scarab-${{ env.VERSION }}-windows-x86_64-symbols.zip
+
+  publish:
+    permissions:
+      contents: write
+    name: Publish release
+    needs: [tag, windows]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.tag.outputs.version }}
+      TAG: ${{ needs.tag.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        ref: ${{ needs.tag.outputs.tag }}
+        fetch-depth: 0
+    - uses: actions/download-artifact@v4
+      with:
+        name: scarab-windows-x86_64
+        path: release
+    - name: Assemble release files
+      run: |
+        cp "release/scarab-${VERSION}-windows-x86_64.zip" release/scarab-windows-x86_64.zip
+        python3 .github/scripts/scarab-manifest.py release \
+          "${{ github.repository }}" "$TAG" "$VERSION" "${{ github.sha }}"
+        ls -l release
+    - name: Write release notes
+      run: |
+        prev=$(git tag --list "v$(tr -d ' \n' < .github/release-series).*" --sort=-v:refname \
+                 --merged "$TAG" | grep -v "^${TAG}$" | head -n1 || true)
+        {
+          echo "Automated build of ${GITHUB_SHA::7} on \`main\`."
+          echo
+          echo "- **Windows:** \`scarab-${VERSION}-windows-x86_64.zip\` (64-bit Windows, OpenGL 3.3 GPU)"
+          echo "- **Launchers:** \`manifest.json\` lists the files with hashes; \`SHA256SUMS\` covers everything"
+          echo
+          echo "Scarab is built on [Beetle PSX HW](https://github.com/libretro/beetle-psx-libretro) (GPL-2.0)"
+          echo "and runs games on its built-in [OpenBIOS](https://github.com/grumpycoders/pcsx-redux) (MIT): no console BIOS is used."
+          echo
+          echo "### Changes"
+          if [ -n "$prev" ]; then
+            git log --no-merges --format='- %s (%h)' "${prev}..${TAG}"
+          else
+            git log --no-merges --format='- %s (%h)' -n 15 "$TAG"
+          fi
+        } > notes.md
+        cat notes.md
+    - name: Create release
+      run: |
+        if gh release view "$TAG" > /dev/null 2>&1; then
+          gh release upload "$TAG" release/* --clobber
+        else
+          gh release create "$TAG" release/* --verify-tag --latest \
+            --title "Scarab ${VERSION}" --notes-file notes.md
+        fi

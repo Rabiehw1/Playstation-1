@@ -1,0 +1,6185 @@
+/* Patch Manager lane.
+ *
+ *   patch_manager_test unit <serial>
+ *      patch_manager.c against a console's memory made here: a patch goes
+ *      in only where every word it replaces is the game's own, as single
+ *      words with its code and setting in place first; another setting
+ *      changes the setting's word alone; code
+ *      in place is left alone; an earlier version of the patch, its code
+ *      at another address, is led into this one without its code being
+ *      touched, also where it led a site to another of its entry points;
+ *      off puts the game's words back and leaves the code; code
+ *      the program cleared is written again; and the vertical blank rate
+ *      and the clocks the core is asked for are the console's own until
+ *      the patch is in, and the setting's from then.
+ *
+ *   patch_manager_test core <core> <serial>
+ *      The core with a disc of that serial, whose SYSTEM.CNF names its
+ *      boot file as the earliest discs do, with no backslash after
+ *      "cdrom:": the Patch Manager category and the patches' options are
+ *      among the core's options, and are not for a disc of another
+ *      serial; with a patch on, the core runs at the console's own rate
+ *      until the game's words planted in the console's memory are
+ *      replaced, within a frame, and at the setting's from then, its
+ *      sound a frame's at that rate; the words are back within a frame
+ *      of the option going off, the rate with them. The BIOS
+ *      image is a loop made here that writes the port a patch's code
+ *      waits at and counts its turns: with a patched disc in, a turn
+ *      takes the time to the console's next event, and with another disc
+ *      it takes its own few instructions. Where a patch leaves a call
+ *      of the game's loop to the first loop of a tick (tick_calls), the
+ *      patch's own code is run on the console with a routine planted
+ *      where the game's is: it is called on a tick's first loop and on
+ *      no other.
+ *
+ *   patch_manager_test pmem <core> <serial> <dynarec>
+ *   patch_manager_test pmem-pgxp <core> <serial> <dynarec>
+ *      Patch memory, with the core's dynarec option at dynarec
+ *      ("disabled" for the interpreter, "execute" for lightrec); the
+ *      second mode with PGXP on. The BIOS
+ *      image is pmem_test.S: without patches nothing answers at 0x00800000
+ *      and DMA from there is a bus error, as before; with a disc of that
+ *      serial in, code in RAM calls code in patch memory with one jal and
+ *      comes back, that code keeps a count there, the program changing it
+ *      is seen, a GPU linked list there is drawn and the ordering-table
+ *      DMA writes there; a savestate keeps it, also loaded into the core
+ *      started again; and the next disc without patches has none.
+ *
+ *   patch_manager_test wait <core> <serial> <dynarec>
+ *      Polling loops. The BIOS image is wait_test.S with the game's
+ *      listed wait for a count of vertical blanks (a loop that counts its
+ *      turns down to a give-up) copied to its place: waits that end by
+ *      the count and waits that end by the give-up, some within a few
+ *      turns, with a timer's interrupt coming in between. The same run is
+ *      made with the patch that lists the loop off, where every turn is
+ *      run, and on, where the interpreter passes turns: what the program
+ *      leaves as each wait ends (the three root counters, the turns left,
+ *      the count, the interrupts taken), the console's memory and the
+ *      savestate at the end are the same byte for byte, and turns were
+ *      passed. With lightrec, which runs the loop as ever, none are.
+ *
+ * Runs in the current directory: it writes the disc images and that BIOS
+ * image there. */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <libretro.h>
+
+#include "../../patch_manager/patch_manager.h"
+
+#ifdef _WIN32
+#include <windows.h>
+typedef HMODULE core_handle_t;
+typedef FARPROC core_proc_t;
+#define CORE_OPEN(p)    LoadLibraryA(p)
+#define CORE_SYM(h, n)  GetProcAddress((h), (n))
+#else
+#include <dlfcn.h>
+typedef void *core_handle_t;
+typedef void *core_proc_t;
+#define CORE_OPEN(p)    dlopen((p), RTLD_NOW | RTLD_LOCAL)
+#define CORE_SYM(h, n)  dlsym((h), (n))
+#endif
+
+#define RAM_SIZE 0x200000u
+
+static int failures;
+
+static void check(int ok, const char *what)
+{
+   if (ok)
+      return;
+   failures++;
+   printf("FAIL: %s\n", what);
+}
+
+/* Patch memory as the unit test has it, beside the console's 2 MiB */
+static uint8_t *unit_pmem;
+
+static uint8_t *word_at(const uint8_t *ram, uint32_t address)
+{
+   uint32_t offset = (address & 0x1FFFFFFCu) - PATCH_MANAGER_MEM_BASE;
+   if (unit_pmem && offset < PATCH_MANAGER_MEM_SIZE)
+      return unit_pmem + offset;
+   return (uint8_t *)ram + (address & (RAM_SIZE - 4));
+}
+
+static uint32_t rd32(const uint8_t *ram, uint32_t address)
+{
+   const uint8_t *p = word_at(ram, address);
+   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16)
+      | ((uint32_t)p[3] << 24);
+}
+
+static void wr32(uint8_t *ram, uint32_t address, uint32_t value)
+{
+   uint8_t *p = word_at(ram, address);
+   p[0]       = (uint8_t)value;
+   p[1]       = (uint8_t)(value >> 8);
+   p[2]       = (uint8_t)(value >> 16);
+   p[3]       = (uint8_t)(value >> 24);
+}
+
+/* ---- unit ------------------------------------------------------------- */
+
+static uint32_t rd32le(const uint8_t *p)
+{
+   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16)
+      | ((uint32_t)p[3] << 24);
+}
+
+static int in_pmem(uint32_t address, uint32_t bytes)
+{
+   uint32_t a = (address & 0x1FFFFFFFu) - PATCH_MANAGER_MEM_BASE;
+   return a < PATCH_MANAGER_MEM_SIZE && bytes <= PATCH_MANAGER_MEM_SIZE - a;
+}
+
+/* In the console's 2 MiB or in patch memory */
+static int in_memory(uint32_t address, uint32_t bytes)
+{
+   return (address & 0x1FFFFFFFu) + bytes <= RAM_SIZE
+      || in_pmem(address, bytes);
+}
+
+/* the console's memory before a frame */
+static uint8_t before[RAM_SIZE];
+
+/* What patch_manager_frame() said was written, a bit a word: the
+ * console's memory, then patch memory */
+#define NOTE_WORDS ((RAM_SIZE + PATCH_MANAGER_MEM_SIZE) / 4)
+static uint8_t written[NOTE_WORDS / 8];
+static unsigned written_calls;
+
+static uint32_t note_word(uint32_t address)
+{
+   uint32_t offset = (address & 0x1FFFFFFCu) - PATCH_MANAGER_MEM_BASE;
+   if (offset < PATCH_MANAGER_MEM_SIZE)
+      return (RAM_SIZE + offset) >> 2;
+   return (address & (RAM_SIZE - 4)) >> 2;
+}
+
+static void note_written(uint32_t address, uint32_t words)
+{
+   written_calls++;
+   while (words--)
+   {
+      uint32_t w = note_word(address);
+      written[w >> 3] |= (uint8_t)(1u << (w & 7));
+      address += 4;
+   }
+}
+
+static int was_written(uint32_t address)
+{
+   uint32_t w = note_word(address);
+   return (written[w >> 3] >> (w & 7)) & 1;
+}
+
+static void plant(uint8_t *ram, const patch_manager_patch_t *p)
+{
+   unsigned i;
+   for (i = 0; i < p->num_writes; i++)
+      wr32(ram, p->writes[i].address, p->writes[i].original);
+}
+
+static int sites_are(const uint8_t *ram, const patch_manager_patch_t *p, int on)
+{
+   unsigned i;
+   for (i = 0; i < p->num_writes; i++)
+      if (rd32(ram, p->writes[i].address)
+            != (on ? p->writes[i].value : p->writes[i].original))
+         return 0;
+   return 1;
+}
+
+/* A group's words: each the game's own, the patch's, or another part's */
+#define GROUP_OWN     0
+#define GROUP_PATCHED 1
+#define GROUP_OTHER   2
+
+static void group_put(uint8_t *ram, const patch_manager_group_t *g, int which)
+{
+   unsigned i;
+   for (i = 0; i < g->num_writes; i++)
+      wr32(ram, g->writes[i].address, which == GROUP_OWN
+            ? g->writes[i].original : which == GROUP_PATCHED
+            ? g->writes[i].value : 0x12345678u + i);
+}
+
+static int group_is(const uint8_t *ram, const patch_manager_group_t *g,
+      int which)
+{
+   unsigned i;
+   for (i = 0; i < g->num_writes; i++)
+      if (rd32(ram, g->writes[i].address) != (which == GROUP_OWN
+               ? g->writes[i].original : which == GROUP_PATCHED
+               ? g->writes[i].value : 0x12345678u + i))
+         return 0;
+   return 1;
+}
+
+static int code_is(const uint8_t *ram, const patch_manager_patch_t *p)
+{
+   unsigned i;
+   for (i = 0; i < p->code_words; i++)
+      if (rd32(ram, p->code_address + 4 * i) != p->code[i])
+         return 0;
+   /* a second stretch in patch memory is the unit test's to see: a
+    * core's is not among what it gives a frontend (the pmem test runs
+    * code there) */
+   if (!unit_pmem && (p->code2_address & 0x1FFFFFFFu) >= RAM_SIZE)
+      return 1;
+   for (i = 0; i < p->code2_words; i++)
+      if (rd32(ram, p->code2_address + 4 * i) != p->code2[i])
+         return 0;
+   return 1;
+}
+
+/* The console's vertical blank rate a setting asks for, where its own is
+ * console */
+static double value_rate(const patch_manager_value_t *v, double console)
+{
+   if (v->millihertz)
+      return v->millihertz / 1000.0;
+   return v->fields ? console * v->fields / 60.0 : console;
+}
+
+/* The game tables' tests run with every patch's and group's condition
+ * holding; the condition itself has a test of its own (ready_test) */
+static int hold_ready;
+
+static void set_ready(uint8_t *ram, const patch_manager_ready_t *r, int on)
+{
+   if (r->mask)
+      wr32(ram, r->address, (rd32(ram, r->address) & ~r->mask)
+            | (on ? r->mask : 0));
+}
+
+/* One frame: nonzero where a patch went in or out */
+static int frame(uint8_t *ram)
+{
+   const patch_manager_game_t *game = patch_manager_game();
+   if (game && !hold_ready)
+   {
+      unsigned i, j;
+      for (i = 0; i < game->num_patches; i++)
+      {
+         set_ready(ram, &game->patches[i].ready, 1);
+         /* a condition on the patch's setting holds as the setting says */
+         for (j = 0; j < game->patches[i].num_groups; j++)
+            if (game->patches[i].groups[j].ready.address
+                  != game->patches[i].param_address)
+               set_ready(ram, &game->patches[i].groups[j].ready, 1);
+      }
+   }
+   memset(written, 0, sizeof(written));
+   written_calls = 0;
+   return patch_manager_frame(ram, note_written);
+}
+
+/* What patches share: there once while any patch listing it is on, with
+ * the patches set in every combination */
+static void shared_sets(const patch_manager_game_t *game)
+{
+   unsigned mask, n, j, k;
+
+   if (game->num_patches > 8)
+      return;
+   for (mask = 0; mask < (1u << game->num_patches); mask++)
+   {
+      const patch_manager_loop_t *loops = NULL;
+      unsigned num, want = 0;
+
+      patch_manager_set_game(game);
+      for (n = 0; n < game->num_patches; n++)
+         patch_manager_select(n, (mask & (1u << n))
+               ? game->patches[n].values[0].value : NULL);
+      num = patch_manager_loops(&loops);
+      /* each set a patch that is on lists, counted once */
+      for (n = 0; n < game->num_patches; n++)
+         for (j = 0; (mask & (1u << n)) && j < game->patches[n].num_shared;
+               j++)
+         {
+            const patch_manager_shared_t *s = game->patches[n].shared[j];
+            unsigned n2, j2, seen = 0, at = 0, found = 0;
+
+            for (n2 = 0; n2 <= n; n2++)
+               for (j2 = 0; (mask & (1u << n2))
+                     && j2 < game->patches[n2].num_shared; j2++)
+                  if (game->patches[n2].shared[j2] == s
+                        && (n2 < n || j2 < j))
+                     seen = 1;
+            if (seen)
+               continue;
+            want += s->num_loops;
+            for (k = 0; k < s->num_loops; k++)
+            {
+               found = 0;
+               for (at = 0; at < num; at++)
+                  if (loops[at].head == s->loops[k].head
+                        && loops[at].words == s->loops[k].words
+                        && loops[at].num_words == s->loops[k].num_words)
+                     found++;
+               check(found == 1,
+                     "a shared loop is there once while a patch listing"
+                     " it is on, however many do");
+            }
+         }
+      check(num == want && (num != 0) == (loops != NULL),
+            "the loops are those of the patches that are on, no more");
+   }
+}
+
+/* The condition for a patch and for a group, and a group's own code, on
+ * a table of their own: nothing goes in or is written again while the
+ * condition is not met, what is in stays in when it stops holding, a
+ * group's code goes in before its words and again when it is found
+ * changed */
+#define RT_SITE   0x80010000u
+#define RT_CODE   0x80020000u
+#define RT_STATE  0x80020100u
+#define RT_GSITE  0x80030000u
+#define RT_GCODE  0x80040000u
+#define RT_READY  0x80050002u
+#define RT_GREADY 0x80050010u
+
+static const uint32_t rt_code[] = { 0x03E00008u, 0x00000000u };
+static const uint32_t rt_gcode[] = { 0x24020001u, 0x03E00008u,
+   0x00000000u };
+static const patch_manager_write_t rt_writes[] = {
+   {RT_SITE, 0x0C008000u, 0x0C00F3B7u}
+};
+static const patch_manager_write_t rt_gwrites[] = {
+   {RT_GSITE, 0x0C010000u, 0x0C00F3B7u},
+   {RT_GSITE + 8, 0x0C010000u, 0x0C00F3B7u}
+};
+static const patch_manager_value_t rt_values[] = {
+   {"on", "On", 1, 0, 0, 0, 0}
+};
+static const patch_manager_group_t rt_groups[] = {
+   {rt_gwrites, 2, {RT_GREADY, 0xFFFFFFFFu}, rt_gcode, RT_GCODE, 3}
+};
+static const patch_manager_patch_t rt_patches[] = {
+   {"rt", "Ready test", "", rt_values, rt_writes, rt_code, RT_CODE,
+      RT_STATE, RT_STATE, NULL, 0, 2, 1, 1, 1, NULL, 0, 0, 0, NULL, 0,
+      NULL, NULL, 0, rt_groups, 1,
+      /* a halfword at an address not a word's own */
+      {RT_READY & ~3u, 0xFFFF0000u}}
+};
+static const patch_manager_game_t rt_game = { "RT-READY", rt_patches, 1 };
+
+static int rt_gcode_is(const uint8_t *ram)
+{
+   unsigned i;
+   for (i = 0; i < 3; i++)
+      if (rd32(ram, RT_GCODE + 4 * i) != rt_gcode[i])
+         return 0;
+   return 1;
+}
+
+static void ready_test(uint8_t *ram)
+{
+   const patch_manager_patch_t *p = &rt_patches[0];
+   const patch_manager_group_t *g = &rt_groups[0];
+
+   hold_ready = 1;
+   memset(ram, 0, RAM_SIZE);
+   memset(unit_pmem, 0, PATCH_MANAGER_MEM_SIZE);
+   patch_manager_set_game(&rt_game);
+   patch_manager_select(0, "on");
+   plant(ram, p);
+   group_put(ram, g, GROUP_OWN);
+   /* the low halfword is not the condition's */
+   wr32(ram, RT_READY & ~3u, 0x0000FFFFu);
+   frame(ram);
+   check(sites_are(ram, p, 0) && !code_is(ram, p) && !written_calls,
+         "a patch does not go in before its condition holds");
+   check(group_is(ram, g, GROUP_OWN) && !rt_gcode_is(ram),
+         "nor its group");
+   set_ready(ram, &p->ready, 1);
+   frame(ram);
+   check(sites_are(ram, p, 1) && code_is(ram, p),
+         "a patch goes in when its condition holds");
+   check(group_is(ram, g, GROUP_OWN) && !rt_gcode_is(ram),
+         "a group does not go in before its own condition holds");
+   set_ready(ram, &g->ready, 1);
+   frame(ram);
+   check(group_is(ram, g, GROUP_OWN),
+         "a group waits a sync for the part it is written over");
+   frame(ram);
+   check(group_is(ram, g, GROUP_PATCHED) && rt_gcode_is(ram),
+         "a group goes in with its code when its condition holds");
+   check(was_written(RT_GCODE) && was_written(RT_GCODE + 8),
+         "a group's code is reported");
+   /* and a part still being written gets nothing: its words can be the
+    * ones looked for while a loader of the game's own is still writing
+    * the rest of it (a word put in then is copied on with it) */
+   group_put(ram, g, GROUP_OWN);
+   wr32(ram, RT_GSITE + 4, 0x11111111u);
+   frame(ram);
+   wr32(ram, RT_GSITE + 4, 0x22222222u);
+   frame(ram);
+   check(group_is(ram, g, GROUP_OWN),
+         "a group stays out while the part it goes in is still written");
+   wr32(ram, RT_GSITE + 4, 0x33333333u);
+   frame(ram);
+   frame(ram);
+   check(group_is(ram, g, GROUP_PATCHED),
+         "and goes in once that part has stopped changing");
+   frame(ram);
+   check(!written_calls, "a group in with its code is not written again");
+
+   /* the part writes over the group's code: written again */
+   wr32(ram, RT_GCODE + 4, 0);
+   frame(ram);
+   check(rt_gcode_is(ram) && was_written(RT_GCODE + 4),
+         "a group's code changed while it is in is written again");
+   /* not while the condition does not hold: then everything stays */
+   set_ready(ram, &g->ready, 0);
+   wr32(ram, RT_GCODE + 4, 0);
+   frame(ram);
+   check(rd32(ram, RT_GCODE + 4) == 0 && group_is(ram, g, GROUP_PATCHED)
+         && !written_calls,
+         "nothing is written while a group's condition does not hold");
+   set_ready(ram, &g->ready, 1);
+   frame(ram);
+   check(rt_gcode_is(ram), "its code again once the condition holds");
+
+   /* the part goes and comes back: in again only once it has started */
+   group_put(ram, g, GROUP_OTHER);
+   set_ready(ram, &g->ready, 0);
+   frame(ram);
+   check(group_is(ram, g, GROUP_OTHER), "another part is left alone");
+   group_put(ram, g, GROUP_OWN);
+   memset(ram + (RT_GCODE & 0x1FFFFCu), 0, 12);
+   frame(ram);
+   check(group_is(ram, g, GROUP_OWN) && !rt_gcode_is(ram),
+         "a part that has not started gets nothing");
+   set_ready(ram, &g->ready, 1);
+   frame(ram);
+   frame(ram);
+   check(group_is(ram, g, GROUP_PATCHED) && rt_gcode_is(ram),
+         "it gets its group once it has started");
+
+   /* the program clears the patch's code and its condition as it
+    * starts: neither written again until the condition holds, and no
+    * group then either */
+   set_ready(ram, &p->ready, 0);
+   memset(ram + (RT_CODE & 0x1FFFFCu), 0, 8);
+   group_put(ram, g, GROUP_OWN);
+   frame(ram);
+   check(!code_is(ram, p) && sites_are(ram, p, 1)
+         && group_is(ram, g, GROUP_OWN) && !written_calls,
+         "a patch's code is not written again before its condition holds");
+   set_ready(ram, &p->ready, 1);
+   frame(ram);
+   frame(ram);
+   check(code_is(ram, p) && group_is(ram, g, GROUP_PATCHED),
+         "its code and its group once it holds");
+
+   /* off takes a group out whatever its condition */
+   set_ready(ram, &p->ready, 0);
+   set_ready(ram, &g->ready, 0);
+   patch_manager_select(0, NULL);
+   frame(ram);
+   check(sites_are(ram, p, 0) && group_is(ram, g, GROUP_OWN),
+         "off takes the patch and its group out whatever the condition");
+   patch_manager_set_game(NULL);
+   hold_ready = 0;
+}
+
+/* What a patch's param word holds at a value: with PATCH_MANAGER_RAM_PARAM
+ * on a console of 8 MiB, the bit that says so too */
+static uint32_t unit_ram_size = 0x200000u;
+static uint32_t unit_param(const patch_manager_patch_t *p,
+      const patch_manager_value_t *v)
+{
+   if ((p->flags & PATCH_MANAGER_RAM_PARAM) && unit_ram_size >= 0x800000u)
+      return v->param | PATCH_MANAGER_PARAM_8MB;
+   return v->param;
+}
+
+/* Burning Road has direct road writes and two patches with guest code.
+ * Losing the mapping must remove the latter without losing the settings. */
+static const patch_manager_patch_t *patch_named(
+      const patch_manager_game_t *game, const char *suffix)
+{
+   unsigned i;
+   size_t n = strlen(suffix);
+   for (i = 0; i < game->num_patches; i++)
+   {
+      size_t k = strlen(game->patches[i].key);
+      if (k >= n && !strcmp(game->patches[i].key + k - n, suffix))
+         return &game->patches[i];
+   }
+   return NULL;
+}
+
+/* A free range (patch_manager_free_ranges: the code in patch memory is one
+ * range) that holds a patch's code */
+static int covers(uint32_t lo, uint32_t len, const patch_manager_patch_t *p)
+{
+   return lo <= p->code_address
+         && p->code_address + 4 * p->code_words <= lo + len;
+}
+
+static void patch_memory_test(uint8_t *ram, const patch_manager_game_t *game)
+{
+   const patch_manager_patch_t *road = patch_named(game, "_road");
+   const patch_manager_patch_t *wide = patch_named(game, "_widescreen");
+   const patch_manager_patch_t *save = patch_named(game, "_save_overwrite");
+   const unsigned save_index = (unsigned)(save - game->patches);
+   uint32_t lo[2], len[2];
+   unsigned i;
+
+   memset(ram, 0, RAM_SIZE);
+   patch_manager_set_game(game);
+   patch_manager_set_memory(NULL, 0);
+   for (i = 0; i < game->num_patches; i++)
+   {
+      const patch_manager_patch_t *p = &game->patches[i];
+      plant(ram, p);
+      if (p == road || p == wide || p == save)
+         patch_manager_select(i, p->values[0].value);
+   }
+   set_ready(ram, &wide->ready, 1);
+   memcpy(before, ram, RAM_SIZE);
+   for (i = 0; i < road->num_writes; i++)
+      wr32(before, road->writes[i].address, road->writes[i].value);
+   check(frame(ram) && !memcmp(before, ram, RAM_SIZE)
+         && !patch_manager_widescreen_scale,
+         "without patch memory only the road words change");
+   check(!frame(ram) && !written_calls, "no retries into unmapped memory");
+
+   patch_manager_set_memory(unit_pmem, PATCH_MANAGER_MEM_SIZE);
+   check(patch_manager_widescreen_scale && frame(ram)
+         && sites_are(ram, wide, 1) && sites_are(ram, save, 1)
+         && code_is(ram, wide) && code_is(ram, save)
+         && patch_manager_free_ranges(lo, len, 2) == 1
+         && covers(lo[0], len[0], wide) && covers(lo[0], len[0], save),
+         "mapping memory installs both patches at their requested settings");
+   wr32(ram, wide->state_address, 1);
+   check(patch_manager_widescreen_project(), "the race is drawing wide");
+   patch_manager_set_memory(unit_pmem, PATCH_MANAGER_MEM_SIZE - 1);
+   check(frame(ram) && !memcmp(before, ram, RAM_SIZE)
+         && !patch_manager_widescreen_scale && !patch_manager_widescreen_project()
+         && !patch_manager_free_ranges(lo, len, 2),
+         "a short mapping restores the hooks and clears the active projection");
+   patch_manager_select(save_index, NULL);
+   patch_manager_set_memory(unit_pmem, PATCH_MANAGER_MEM_SIZE);
+   check(frame(ram) && sites_are(ram, wide, 1) && sites_are(ram, save, 0)
+         && sites_are(ram, road, 1) && !patch_manager_widescreen_project(),
+         "recovery respects changes made while memory was unavailable");
+   patch_manager_set_game(NULL);
+}
+
+/* Burning Road's Geometry Correction makes the copies of a split face's
+ * corners through SXY0..2 in place (generate.py's geometry_rows): of
+ * its 69 words, 59 are each a lwc2 or swc2 of one of the three, or a
+ * store moved up to make room; and what a swc2 stores was loaded by a
+ * lwc2 two words before it at least, the load's delay being one. The
+ * other ten lead the five box tests to geometry.S */
+static void geometry_copies_test(const patch_manager_game_t *game)
+{
+   const patch_manager_patch_t *geometry = patch_named(game, "_geometry");
+   unsigned i, j, ok = geometry && geometry->num_writes == 69;
+   for (i = 0; ok && i < geometry->num_writes; i++)
+   {
+      const patch_manager_write_t *w = &geometry->writes[i];
+      uint32_t op  = w->value >> 26;
+      uint32_t reg = (w->value >> 16) & 31;
+      /* a box test led to geometry.S: jal, and a nop for its beqz */
+      if (op == 3 || (!w->value && w->original >> 16 == 0x1040))
+         continue;
+      if (op != 0x32 && op != 0x3A)
+      {
+         /* the store that moved: one of the words taken out */
+         for (j = 0; j < geometry->num_writes; j++)
+            if (geometry->writes[j].original == w->value)
+               break;
+         ok = j < geometry->num_writes && op == 0x2B;
+         continue;
+      }
+      if (reg < 12 || reg > 14)
+         ok = 0;
+      if (op == 0x3A)
+      {
+         const patch_manager_write_t *load = NULL;
+         for (j = 0; j < geometry->num_writes; j++)
+         {
+            const patch_manager_write_t *q = &geometry->writes[j];
+            if (q->value >> 26 == 0x32 && ((q->value >> 16) & 31) == reg
+                  && q->address < w->address
+                  && (!load || q->address > load->address))
+               load = q;
+         }
+         if (!load || w->address - load->address < 8
+               || w->address - load->address > 0x60)
+            ok = 0;
+      }
+   }
+   check(ok, "Burning Road's corner copies go through SXY0..2");
+}
+
+/* ... and its param word says whether the core draws textures in
+ * perspective, from the frame after the core says so: the code draws a
+ * face whole only then */
+static void geometry_perspective_test(uint8_t *ram,
+      const patch_manager_game_t *game)
+{
+   const patch_manager_patch_t *geometry = patch_named(game, "_geometry");
+   const unsigned geometry_index = (unsigned)(geometry - game->patches);
+   int off, on, off_again;
+
+   memset(ram, 0, RAM_SIZE);
+   patch_manager_set_game(game);
+   patch_manager_set_memory(unit_pmem, PATCH_MANAGER_MEM_SIZE);
+   plant(ram, geometry);
+   set_ready(ram, &geometry->ready, 1);
+   patch_manager_select(geometry_index, geometry->values[0].value);
+   patch_manager_set_perspective(0);
+   frame(ram);
+   off = sites_are(ram, geometry, 1) && code_is(ram, geometry)
+      && !rd32(ram, geometry->param_address);
+   patch_manager_set_perspective(1);
+   frame(ram);
+   on = rd32(ram, geometry->param_address)
+      == PATCH_MANAGER_PARAM_PERSPECTIVE;
+   patch_manager_set_perspective(0);
+   frame(ram);
+   off_again = !rd32(ram, geometry->param_address);
+   check(off && on && off_again,
+         "Burning Road's whole faces follow the core's perspective");
+   patch_manager_set_game(NULL);
+}
+
+static int unit_game(const patch_manager_game_t *game, const char *serial);
+
+/* A serial's games: the one found, and each other executable on a disc of
+ * that serial, each checked on its own; then the chain: with an other's
+ * executable in memory, the first set is the other's patches that go in */
+/* Burning Road's Fast I/O: the routine that reads sectors for every
+ * load begins with a jump to the code and a nop, the patch asks the core
+ * for the disc image (PATCH_MANAGER_IMAGE_READ), and it is on unless
+ * turned off. Four more words are two more jumps into the code, each
+ * with a nop after it (the stream's fill and its copy), and the last is
+ * a call for the darkness the loading screen begins at */
+/* A PAL list carries every value of the NTSC list (as the PAL rates),
+ * so one options file is the same setting on every disc of a game; and
+ * its strings are NTSC ones, the old PAL strings left to the select's
+ * counterparts */
+static void pal_values_test(const patch_manager_game_t *game)
+{
+   unsigned i, j, k;
+   int ok = 1;
+   for (i = 0; i < game->num_patches; i++)
+   {
+      const patch_manager_patch_t *p = &game->patches[i];
+      if (!p->values_pal)
+         continue;
+      for (j = 0; j < p->num_values; j++)
+      {
+         int found = 0;
+         for (k = 0; k < p->num_values_pal; k++)
+            if (!strcmp(p->values[j].value, p->values_pal[k].value))
+               found = 1;
+         if (!found)
+         {
+            printf("  %s: \"%s\" not in the PAL list\n", p->key,
+                  p->values[j].value);
+            ok = 0;
+         }
+      }
+      for (k = 0; k < p->num_values_pal; k++)
+         if (!strcmp(p->values_pal[k].value, "49.76")
+               || !strcmp(p->values_pal[k].value, "99.52")
+               || !strcmp(p->values_pal[k].value, "100"))
+            ok = 0;
+   }
+   check(ok, "a PAL list has every NTSC value, under the NTSC strings");
+}
+
+static void burning_road_fastio_test(const patch_manager_game_t *game)
+{
+   const patch_manager_patch_t *fastio = patch_named(game, "_fastio");
+   int ok = fastio && fastio->num_writes == 13
+      && (fastio->flags & PATCH_MANAGER_IMAGE_READ)
+      && fastio->default_value && !strcmp(fastio->default_value, "enabled");
+   if (ok)
+   {
+      const patch_manager_write_t *w = fastio->writes;
+      ok = w[0].value == (0x08000000u | ((fastio->code_address >> 2) & 0x3FFFFFFu))
+         && w[0].original == 0x27BDFFD8u
+         && w[1].address == w[0].address + 4
+         && w[1].value == 0 && w[1].original == 0xAFB00018u
+         && w[2].value >> 26 == 2 && w[3].address == w[2].address + 4
+         && w[3].value == 0
+         && w[4].value >> 26 == 2 && w[5].address == w[4].address + 4
+         && w[5].value == 0 && w[4].address == w[0].address - 0x4C
+         && w[6].value >> 26 == 3 && w[6].original == 0x340200FEu
+         /* the music's pause: a call of CdControlB becomes one of the
+          * code, which goes on to it or to CdControl, 0x284 before it */
+         && w[7].value >> 26 == 3 && w[7].original >> 26 == 3
+         && w[7].value != w[7].original
+         /* the sounds to the SPU: a call of SpuWrite becomes one of
+          * the code */
+         && w[8].value >> 26 == 3 && w[8].original >> 26 == 3
+         && w[8].value != w[8].original
+         /* the texture pages' unscrambling and the track's three
+          * calls: calls of the game's become calls of the code */
+         && w[9].value >> 26 == 3 && w[9].original >> 26 == 3
+         && w[10].value >> 26 == 3 && w[10].original >> 26 == 3
+         && w[10].original == w[11].original
+         && w[11].original == w[12].original
+         && w[10].value == w[11].value && w[11].value == w[12].value
+         && fastio->code_words >= 3;
+      if (ok)
+      {
+         /* the code makes each pair of words it lies over before it
+          * goes on past them: addiu sp, sp, -40; j; sw s0, 24(sp) for
+          * the read, and the fill's two round its own j */
+         unsigned i, read = 0, fill = 0;
+         for (i = 0; i + 2 < fastio->code_words; i++)
+         {
+            if (fastio->code[i] == w[0].original
+                  && fastio->code[i + 1] == (0x08000000u
+                     | (((w[0].address + 8) >> 2) & 0x3FFFFFFu))
+                  && fastio->code[i + 2] == w[1].original)
+               read++;
+            if (fastio->code[i] == w[2].original
+                  && fastio->code[i + 1] == (0x08000000u
+                     | (((w[2].address + 8) >> 2) & 0x3FFFFFFu))
+                  && fastio->code[i + 2] == w[3].original)
+               fill++;
+         }
+         ok = read == 1 && fill == 1;
+      }
+   }
+   check(ok, "Burning Road's Fast I/O words and the code that makes them");
+}
+
+static int unit(const char *serial)
+{
+   const patch_manager_game_t *game = patch_manager_find(serial);
+   const patch_manager_game_t *g;
+   int r = 0;
+
+   if (!game)
+      return unit_game(game, serial);
+   for (g = game; g; g = g->other)
+   {
+      patch_manager_game_t one = *g;
+      one.other = NULL;
+      r |= unit_game(&one, serial);
+   }
+   for (g = game->other; g; g = g->other)
+   {
+      uint8_t *ram = (uint8_t *)calloc(1, RAM_SIZE);
+      const patch_manager_patch_t *p = &g->patches[0];
+      unsigned w;
+      if (!ram)
+         return 1;
+      unit_pmem = (uint8_t *)calloc(1, PATCH_MANAGER_MEM_SIZE);
+      patch_manager_set_memory(unit_pmem, PATCH_MANAGER_MEM_SIZE);
+      patch_manager_set_ram_size(unit_ram_size = 0x800000u);
+      check(rd32(ram, game->id_address) != game->id_word,
+            "memory starts without the first executable's id word");
+      for (w = 0; w < p->num_writes; w++)
+         wr32(ram, p->writes[w].address, p->writes[w].original);
+      wr32(ram, g->id_address, g->id_word);
+      check(rd32(ram, game->id_address) != game->id_word,
+            "the other executable lacks the first's id word");
+      patch_manager_set_game(game);
+      patch_manager_select(0, p->values[0].value);
+      patch_manager_frame(ram, note_written);
+      for (w = 0; w < p->num_writes; w++)
+         check(rd32(ram, p->writes[w].address) == p->writes[w].value,
+               "the other executable's patch goes in under the first's serial");
+      check(patch_manager_game() == game, "the frontend keeps the first game");
+      patch_manager_select(0, NULL);
+      patch_manager_frame(ram, note_written);
+      for (w = 0; w < p->num_writes; w++)
+         check(rd32(ram, p->writes[w].address) == p->writes[w].original,
+               "and comes out");
+      patch_manager_set_game(NULL);
+      free(ram);
+      free(unit_pmem);
+      unit_pmem = NULL;
+   }
+   return r | (failures != 0);
+}
+
+/* Where a patch keeps things in patch memory: its code, the words it
+ * keeps, and the word its setting is written to. Patch memory is the
+ * megabyte at PATCH_MEM_BASE; a patch keeping its state in the game's
+ * own RAM claims nothing here. */
+#define PM_TEST_MEM_BASE 0x80800000u
+#define PM_TEST_MEM_END  0x80900000u
+
+static void pm_claim(uint32_t lo, uint32_t words, uint32_t *a_lo,
+      uint32_t *a_hi, unsigned *n)
+{
+   if (!words || lo < PM_TEST_MEM_BASE || lo >= PM_TEST_MEM_END)
+      return;
+   a_lo[*n] = lo;
+   a_hi[*n] = lo + 4u * words;
+   (*n)++;
+}
+
+/* A patch's code, second code, state and setting, and its groups' code */
+#define PM_TEST_CLAIMS 16
+
+static void claims_of(const patch_manager_patch_t *p, uint32_t *lo,
+      uint32_t *hi, unsigned *n)
+{
+   unsigned g;
+
+   pm_claim(p->code_address, p->code_words, lo, hi, n);
+   pm_claim(p->code2_address, p->code2_words, lo, hi, n);
+   pm_claim(p->state_address, p->state_words, lo, hi, n);
+   pm_claim(p->param_address, 1u, lo, hi, n);
+   for (g = 0; g < p->num_groups && *n < PM_TEST_CLAIMS; g++)
+      pm_claim(p->groups[g].code_address, p->groups[g].code_words, lo, hi,
+            n);
+}
+
+/* No two patches of a game may claim the same patch memory. Each patch
+ * has its code there, the words it keeps, and the word its setting is
+ * written to; a patch whose memory another patch's falls inside is
+ * written over as that one is installed or its setting changes, and
+ * what the first one kept there is gone under it. */
+static void patch_memory_claims_test(const patch_manager_game_t *game,
+      const char *serial)
+{
+   unsigned i, j;
+   for (i = 0; i < game->num_patches; i++)
+   {
+      const patch_manager_patch_t *a = &game->patches[i];
+      uint32_t a_lo[PM_TEST_CLAIMS], a_hi[PM_TEST_CLAIMS];
+      unsigned an = 0, bn, x, y;
+      claims_of(a, a_lo, a_hi, &an);
+      for (j = i + 1; j < game->num_patches; j++)
+      {
+         const patch_manager_patch_t *b = &game->patches[j];
+         uint32_t b_lo[PM_TEST_CLAIMS], b_hi[PM_TEST_CLAIMS];
+         bn = 0;
+         claims_of(b, b_lo, b_hi, &bn);
+         for (x = 0; x < an; x++)
+            for (y = 0; y < bn; y++)
+               if (a_lo[x] < b_hi[y] && b_lo[y] < a_hi[x])
+               {
+                  printf("FAIL: %s: %s 0x%08X..0x%08X and %s "
+                        "0x%08X..0x%08X are the same memory\n",
+                        serial, a->label, (unsigned)a_lo[x],
+                        (unsigned)a_hi[x], b->label,
+                        (unsigned)b_lo[y], (unsigned)b_hi[y]);
+                  check(0, "two patches claim the same patch memory");
+               }
+      }
+   }
+}
+
+/* No two patches of a game may replace the same word of it. A patch
+ * goes in where it finds the game's own words and comes out by putting
+ * them back: a word two patches replace is one that the second never
+ * finds as the game's, and that the first puts back from under it. */
+/* Every word a patch replaces: its own and its groups' */
+static unsigned patch_sites(const patch_manager_patch_t *p, uint32_t *out,
+      unsigned max)
+{
+   unsigned n = 0, g, k;
+   for (k = 0; k < p->num_writes && n < max; k++)
+      if (p->writes[k].value != p->writes[k].original)
+         out[n++] = p->writes[k].address;
+   for (g = 0; g < p->num_groups; g++)
+      for (k = 0; k < p->groups[g].num_writes && n < max; k++)
+         if (p->groups[g].writes[k].value != p->groups[g].writes[k].original)
+            out[n++] = p->groups[g].writes[k].address;
+   return n;
+}
+
+/* No two patches of a game may replace the same word of it, in their own
+ * words or their groups'. A patch goes in where it finds the game's own
+ * words and comes out by putting them back: a word two patches replace
+ * is one that the second never finds as the game's, and that the first
+ * puts back from under it. A word a patch writes as it was (a guard that
+ * names the part of the game) replaces nothing. */
+static void patch_site_claims_test(const patch_manager_game_t *game,
+      const char *serial)
+{
+   static uint32_t a_at[4096], b_at[4096];
+   unsigned i, j, x, y, an, bn;
+   for (i = 0; i < game->num_patches; i++)
+   {
+      const patch_manager_patch_t *a = &game->patches[i];
+      an = patch_sites(a, a_at, 4096);
+      for (j = i + 1; j < game->num_patches; j++)
+      {
+         const patch_manager_patch_t *b = &game->patches[j];
+         bn = patch_sites(b, b_at, 4096);
+         for (x = 0; x < an; x++)
+            for (y = 0; y < bn; y++)
+               if (a_at[x] == b_at[y])
+               {
+                  printf("FAIL: %s: %s and %s both replace 0x%08X\n",
+                        serial, a->label, b->label, (unsigned)a_at[x]);
+                  check(0, "two patches replace the same word");
+               }
+      }
+   }
+}
+
+/* An option shown only beside a patch that loads from the disc image
+ * needs such a patch in its game, or it is never shown */
+static void with_image_read_test(const patch_manager_game_t *game)
+{
+   unsigned i, with = 0, reads = 0;
+   for (i = 0; i < game->num_patches; i++)
+   {
+      if (game->patches[i].flags & PATCH_MANAGER_WITH_IMAGE_READ)
+         with++;
+      if (game->patches[i].flags & PATCH_MANAGER_IMAGE_READ)
+         reads++;
+   }
+   check(!with || reads,
+         "an option shown with image reads has a patch that reads");
+}
+
+static int unit_game(const patch_manager_game_t *game, const char *serial)
+{
+   uint8_t *ram                     = (uint8_t *)calloc(1, RAM_SIZE);
+   unsigned n;
+
+   unit_pmem                        = (uint8_t *)calloc(1,
+         PATCH_MANAGER_MEM_SIZE);
+   if (!game || !ram || !unit_pmem)
+   {
+      printf("FAIL: no patches for %s\n", serial);
+      return 1;
+   }
+   patch_memory_claims_test(game, serial);
+   pal_values_test(game);
+   patch_site_claims_test(game, serial);
+   with_image_read_test(game);
+   patch_manager_set_memory(unit_pmem, PATCH_MANAGER_MEM_SIZE);
+   check(!patch_manager_find("XXXX-00000"), "an unknown serial has no patches");
+   if (!strcmp(serial, "SLUS-00324") || !strcmp(serial, "SLES-00345")
+         || !strcmp(serial, "SLPS-00518"))
+   {
+      patch_memory_test(ram, game);
+      geometry_copies_test(game);
+      burning_road_fastio_test(game);
+      geometry_perspective_test(ram, game);
+   }
+
+   /* Wipeout's Graphics Enhancements: with FPS Unlock the GPU must draw at
+    * least four times as fast as the console's, or the game falls behind
+    * to a quarter of its speed */
+   for (n = 0; n < game->num_patches && !strcmp(serial, "SCUS-94301"); n++)
+   {
+      const patch_manager_patch_t *p = &game->patches[n];
+      size_t k = strlen(p->key);
+      if (k > 4 && !strcmp(p->key + k - 4, "_gfx"))
+         check(p->values[0].gpu_shift >= 2,
+               "graphics enhancements ask for a GPU at least 4x the console's");
+   }
+
+   /* A patch that keeps what it needs past 2 MiB is off on a console of
+    * 2 MiB whatever its option says: nothing of it goes in */
+   patch_manager_set_game(game);
+   for (n = 0; n < game->num_patches; n++)
+   {
+      const patch_manager_patch_t *p = &game->patches[n];
+      unsigned w;
+      if (!(p->flags & PATCH_MANAGER_EXPANSION_RAM))
+         continue;
+      memset(ram, 0, RAM_SIZE);
+      for (w = 0; w < p->num_writes; w++)
+         wr32(ram, p->writes[w].address, p->writes[w].original);
+      patch_manager_set_ram_size(unit_ram_size = 0x200000u);
+      patch_manager_select(n, p->values[0].value);
+      patch_manager_frame(ram, note_written);
+      for (w = 0; w < p->num_writes; w++)
+         check(rd32(ram, p->writes[w].address) == p->writes[w].original,
+               "an expansion RAM patch stays out with 2 MiB");
+      patch_manager_set_ram_size(unit_ram_size = 0x800000u);
+      patch_manager_select(n, p->values[0].value);
+      patch_manager_frame(ram, note_written);
+      for (w = 0; w < p->num_writes; w++)
+         check(rd32(ram, p->writes[w].address) == p->writes[w].value,
+               "an expansion RAM patch goes in with 8 MiB");
+      patch_manager_select(n, NULL);
+      patch_manager_frame(ram, note_written);
+   }
+   patch_manager_set_game(NULL);
+   /* the rest of this check: every patch on a console that has what it
+    * needs */
+   patch_manager_set_ram_size(unit_ram_size = 0x800000u);
+   memset(ram, 0, RAM_SIZE);
+   check(!patch_manager_find(NULL), "no serial has no patches");
+
+   for (n = 0; n < game->num_patches; n++)
+   {
+      const patch_manager_patch_t *p = &game->patches[n];
+      unsigned i, j, v;
+      /* A patch may have no words of the game of its own where it is a
+       * setting another patch of the game acts on: the list of what
+       * stays in the memory past 2 MiB is read by the patch that does
+       * the loading, which owns the words */
+      int acted_on = 0;
+
+      if (p->flags & PATCH_MANAGER_EXPANSION_RAM)
+         for (i = 0; i < game->num_patches; i++)
+            if (game->patches[i].flags
+                  & (PATCH_MANAGER_RESIDENT_PARAM
+                     | PATCH_MANAGER_ON_WITH_RESIDENT))
+               acted_on = 1;
+
+      /* the table itself */
+      check(p->num_values
+            && (p->num_writes || p->num_shared || p->num_groups
+               || p->values[0].geometry || acted_on),
+            "a patch has values and a behavior");
+      if (p->flags & PATCH_MANAGER_WIDESCREEN)
+      {
+         patch_manager_set_game(game);
+         plant(ram, p);
+         wr32(ram, p->ready.address, 0);
+         patch_manager_select(n, p->values[0].value);
+         check(patch_manager_widescreen_scale, "selection sets frontend aspect before boot");
+         patch_manager_frame(ram, note_written);
+         wr32(ram, p->state_address, 1);
+         check(!patch_manager_widescreen_project(), "projection waits for the game");
+         wr32(ram, p->ready.address, p->ready.mask);
+         check(patch_manager_frame(ram, note_written)
+               && patch_manager_widescreen_scale, "widescreen follows readiness");
+         check(!patch_manager_widescreen_project(), "menu draws use the game's projection");
+         wr32(ram, p->state_address, 1);
+         check(patch_manager_widescreen_project() && patch_manager_widescreen_scale,
+               "the race draw gets wider projection at the selected aspect");
+         wr32(ram, p->state_address, 0);
+         wr32(ram, p->state_address + 8, 1);
+         check(!patch_manager_widescreen_project() && patch_manager_widescreen_scale,
+               "legacy buffer tags no longer select the frontend aspect");
+         patch_manager_select(n, NULL);
+         check(!patch_manager_widescreen_scale && patch_manager_frame(ram, note_written)
+               && sites_are(ram, p, 0), "widescreen and its hooks clear on disable");
+         patch_manager_select(n, p->values[0].value);
+         patch_manager_frame(ram, note_written);
+         wr32(ram, p->ready.address, 0);
+         wr32(ram, p->state_address, 1);
+         check(patch_manager_frame(ram, note_written)
+               && !patch_manager_widescreen_project() && patch_manager_widescreen_scale,
+               "reset clears projection and preserves the selected aspect");
+         /* every aspect: its scale to the GTE and the patch's code, and
+          * the frontend aspect that scale makes of 4:3 */
+         wr32(ram, p->ready.address, p->ready.mask);
+         for (i = 0; i < p->num_values; i++)
+         {
+            const double want = 4.0 * 65536.0 / (3.0 * p->values[i].param);
+            patch_manager_select(n, p->values[i].value);
+            patch_manager_frame(ram, note_written);
+            check(p->values[i].param && p->values[i].param < 65536u
+                  && patch_manager_widescreen_scale == p->values[i].param
+                  && rd32(ram, p->param_address) == p->values[i].param
+                  && patch_manager_widescreen_aspect > want - 1e-4
+                  && patch_manager_widescreen_aspect < want + 1e-4,
+                  "each aspect sets its scale and the frontend aspect");
+         }
+         patch_manager_set_game(NULL);
+         check(!patch_manager_widescreen_scale, "unload clears the selected aspect");
+      }
+      /* Geometry Correction: the setting is the game's, and off is none */
+      if (p->values[0].geometry)
+      {
+         for (i = 0; i < p->num_values; i++)
+         {
+            patch_manager_select(n, p->values[i].value);
+            check(patch_manager_geometry() == p->values[i].geometry,
+                  "Geometry Correction follows its setting");
+         }
+         patch_manager_select(n, NULL);
+         check(patch_manager_geometry() == 0,
+               "Geometry Correction off is none");
+      }
+      if (p->default_value)
+      {
+         int known = 0;
+         for (v = 0; v < p->num_values; v++)
+            if (!strcmp(p->values[v].value, p->default_value))
+               known = 1;
+         check(known, "a patch's default is one of its values");
+      }
+      for (j = 0; j < p->num_shared; j++)
+      {
+         const patch_manager_shared_t *s = p->shared[j];
+         check(s->num_loops != 0, "a shared set has something in it");
+         for (i = 0; i < s->num_loops; i++)
+         {
+            const patch_manager_loop_t *l = &s->loops[i];
+            unsigned k, w, back = 0;
+            check(l->num_words && (l->head >> 24) == 0x80 && !(l->head & 3)
+                  && (l->head & 0x1FFFFF) + 4 * l->num_words <= RAM_SIZE,
+                  "a loop lies in the game's memory");
+            /* a turn ends in a branch back to the head */
+            for (w = 0; w < l->num_words; w++)
+            {
+               uint32_t op = l->words[w] >> 26;
+               if ((op == 4 || op == 5 || op == 1 || op == 6 || op == 7)
+                     && l->head + 4 * w + 4
+                     + ((uint32_t)(int32_t)(int16_t)(l->words[w] & 0xFFFF)
+                        << 2) == l->head)
+                  back = 1;
+            }
+            check(back, "a loop's words hold the branch back to its head");
+            for (k = 0; k < i; k++)
+               check(s->loops[k].head + 4 * s->loops[k].num_words <= l->head
+                     || l->head + 4 * l->num_words <= s->loops[k].head,
+                     "loops do not overlap");
+         }
+      }
+      /* the bytes of patch memory the game is known to load keep the
+       * value a console has there: nothing of a patch's code lies on one
+       * but a zero byte (patch_manager.h) */
+      for (i = 0; i < PATCH_MANAGER_MEM_GAME_LOADS; i++)
+      {
+         static const uint32_t loads[] = { PATCH_MANAGER_MEM_GAME_LOAD };
+         uint32_t a = loads[i];
+         uint32_t c = p->code_address & 0x1FFFFFFFu;
+         uint32_t d = p->code2_address & 0x1FFFFFFFu;
+         if (p->code_words && a >= c && a < c + 4 * p->code_words)
+            check(!((p->code[(a - c) >> 2] >> (8 * (a & 3))) & 0xFF),
+                  "a patch's code leaves the game's loads in patch memory 0");
+         if (p->code2_words && a >= d && a < d + 4 * p->code2_words)
+            check(!((p->code2[(a - d) >> 2] >> (8 * (a & 3))) & 0xFF),
+                  "a patch's second stretch leaves them 0");
+      }
+      /* a patch of shared sets alone: below */
+      if (!p->num_writes)
+         continue;
+      check(p->num_values && (p->num_writes || p->num_groups
+               || p->code_words), "a patch has values and something to put in");
+      for (i = 0; i < p->num_writes; i++)
+      {
+         uint32_t a = p->writes[i].address;
+         check(!(a & 3) && (a & 0x1FFFFFFFu) < RAM_SIZE,
+               "a write is a word of the console's memory");
+         check(p->writes[i].value != p->writes[i].original,
+               "a write changes its word");
+         check(a < p->state_address
+               || a >= p->code_address + 4 * p->code_words,
+               "a write is outside the patch's own code");
+         check(a < p->code2_address
+               || a >= p->code2_address + 4 * p->code2_words,
+               "a write is outside the patch's second stretch of code");
+         for (j = 0; j < i; j++)
+            check(p->writes[j].address != a, "a word is written once");
+      }
+      if (p->code_words)
+      {
+         check(p->state_address + 4 * p->state_words <= p->code_address
+               || p->code_address + 4 * p->code_words <= p->state_address,
+               "the code is clear of what it keeps");
+         check(in_memory(p->code_address, 4 * p->code_words),
+               "the code is in the console's memory or patch memory");
+         check(!in_pmem(p->code_address, 4)
+               || in_pmem(p->state_address, 4 * p->state_words),
+               "code in patch memory keeps its state there too");
+         check(p->param_address >= p->state_address
+               && p->param_address < p->code_address,
+               "the setting is in what the code keeps");
+      }
+      if (p->code2_words)
+      {
+         uint32_t at = p->code2_address & 0x1FFFFFFFu;
+         check(p->code2 && !(at & 3)
+               && (at + 4 * p->code2_words <= RAM_SIZE
+                  || (at >= PATCH_MANAGER_MEM_BASE
+                     && at + 4 * p->code2_words <= PATCH_MANAGER_MEM_BASE
+                     + PATCH_MANAGER_MEM_SIZE)),
+               "the second stretch is in the console's memory or patch memory");
+         check(p->code2_address + 4 * p->code2_words <= p->state_address
+               || p->code2_address >= p->code_address + 4 * p->code_words,
+               "the second stretch is clear of the first and what it keeps");
+      }
+
+      for (v = 0; v < p->num_values; v++)
+      {
+         const patch_manager_value_t *val = &p->values[v];
+
+         memset(ram, 0, RAM_SIZE);
+         memset(unit_pmem, 0, PATCH_MANAGER_MEM_SIZE);
+         patch_manager_set_game(game);
+         check(patch_manager_rate(59.94) == 59.94
+               && !patch_manager_cpu_percent()
+               && !patch_manager_gpu_shift(), "nothing is asked for with every patch off");
+         patch_manager_select(n, val->value);
+         check(patch_manager_rate(59.94) == 59.94
+               && !patch_manager_cpu_percent()
+               && !patch_manager_gpu_shift(),
+               "nothing is asked for until the patch is in");
+
+         if (!p->num_writes)
+         {
+            /* only groups: its code and setting go in, in patch memory,
+             * and the game's memory is left as it is */
+            uint32_t a;
+            memcpy(before, ram, RAM_SIZE);
+            frame(ram);
+            frame(ram);
+            check(in_pmem(p->code_address, 4 * p->code_words)
+                  && rd32(ram, p->code_address) == p->code[0]
+                  && rd32(ram, p->param_address) == unit_param(p, val),
+                  "a patch of groups alone puts its code and setting in");
+            /* but the condition's word, which frame() sets */
+            for (a = 0; a < RAM_SIZE; a += 4)
+               if (rd32(before, a) != rd32(ram, a)
+                     && a != (p->ready.address & (RAM_SIZE - 4)))
+                  break;
+            if (a < RAM_SIZE)
+               fprintf(stderr, "  %08x: %08x -> %08x\n", (unsigned)a,
+                     (unsigned)rd32(before, a), (unsigned)rd32(ram, a));
+            check(a == RAM_SIZE,
+                  "a patch of groups alone writes nothing of the game's");
+            continue;
+         }
+
+         /* not the game: nothing */
+         frame(ram);
+         check(!written_calls, "memory that is not the game's is left alone");
+
+         /* all but one word the game's: nothing */
+         plant(ram, p);
+         wr32(ram, p->writes[p->num_writes - 1].address, 0x12345678u);
+         frame(ram);
+         check(!written_calls && (p->num_writes < 2
+                  || rd32(ram, p->writes[0].address) == p->writes[0].original),
+               "a game with one word another's is left alone");
+
+         /* the game: in */
+         plant(ram, p);
+         for (i = 0; i < p->state_words; i++)
+            wr32(ram, p->state_address + 4 * i, 0xDEADBEEFu);
+         memcpy(before, ram, RAM_SIZE);
+         check(frame(ram), "a patch going in is reported");
+         if (in_pmem(p->code_address, 4))
+         {
+            /* code in patch memory: the game's memory changes at the
+             * patch's words alone */
+            uint32_t a;
+            for (a = 0; a < RAM_SIZE; a += 4)
+               if (rd32(before, a) != rd32(ram, a))
+               {
+                  for (i = 0; i < p->num_writes; i++)
+                     if ((p->writes[i].address & (RAM_SIZE - 4)) == a)
+                        break;
+                  check(i < p->num_writes,
+                        "a patch in patch memory writes the game's memory"
+                        " at its words alone");
+               }
+         }
+         check(patch_manager_rate(59.94) == value_rate(val, 59.94)
+               && patch_manager_rate(59.826) == value_rate(val, 59.826),
+               "the rate is the setting's once it is in");
+         check(patch_manager_cpu_percent() == val->cpu_percent
+               && patch_manager_gpu_shift() == val->gpu_shift,
+               "the clocks are the setting's once it is in");
+         check(sites_are(ram, p, 1), "every word is replaced");
+         check(code_is(ram, p), "the code is in place");
+         for (i = 0; i < p->num_writes; i++)
+            check(was_written(p->writes[i].address),
+                  "each replaced word is reported");
+         for (i = 0; i < p->code_words; i++)
+            check(was_written(p->code_address + 4 * i),
+                  "the code is reported");
+         if (p->code_words)
+         {
+            check(rd32(ram, p->param_address) == unit_param(p, val),
+                  "the setting is in place");
+            for (i = 0; i < p->state_words; i++)
+               if (p->state_address + 4 * i != p->param_address)
+                  check(!rd32(ram, p->state_address + 4 * i),
+                        "what the code keeps starts clear");
+         }
+
+
+         /* again: nothing more */
+         wr32(ram, p->state_address + 4 * (p->state_words - 1), 0x55u);
+         frame(ram);
+         check(!written_calls, "a patch that is in is not written again");
+         check(!p->state_words || rd32(ram, p->state_address
+                  + 4 * (p->state_words - 1)) == 0x55u,
+               "what the code keeps is the code's");
+
+         /* the program clears the code as it starts: the code again */
+         if (p->code_words)
+         {
+            for (i = 0; i < p->code_words; i++)
+               wr32(ram, p->code_address + 4 * i, 0);
+            frame(ram);
+            check(code_is(ram, p) && sites_are(ram, p, 1),
+                  "code the program cleared is written again");
+            for (i = 0; i < p->code_words; i++)
+               check(was_written(p->code_address + 4 * i),
+                     "the code written again is reported");
+         }
+
+         /* a word of the second stretch the game's own again (its code
+          * there is never run): written again, and reported */
+         if (p->code2_words)
+         {
+            wr32(ram, p->code2_address + 4 * (p->code2_words - 1),
+                  ~p->code2[p->code2_words - 1]);
+            frame(ram);
+            check(code_is(ram, p), "the second stretch is written again");
+            check(was_written(p->code2_address + 4 * (p->code2_words - 1)),
+                  "the second stretch written again is reported");
+         }
+
+         /* another setting: its word alone */
+         if (p->num_values > 1 && p->code_words)
+         {
+            const patch_manager_value_t *other =
+               &p->values[(v + 1) % p->num_values];
+            patch_manager_select(n, other->value);
+            frame(ram);
+            check(rd32(ram, p->param_address) == unit_param(p, other)
+                  && !written_calls && sites_are(ram, p, 1),
+                  "another setting changes its word alone");
+            check(patch_manager_rate(59.94) == value_rate(other, 59.94),
+                  "the rate follows the setting");
+            patch_manager_select(n, val->value);
+            frame(ram);
+         }
+
+         /* an earlier version in the same place, this one's words added
+          * after it: one of the game's words led to another entry point,
+          * one was still the game's own, the added code was not there.
+          * The processor may be in the code: what it keeps is left, the
+          * words go where they belong, and off takes it out */
+         if (p->code_words > 1 && p->num_writes > 1 && p->state_words > 1)
+         {
+            unsigned tail = p->code_words - (p->code_words + 3) / 4;
+            unsigned keep = p->state_words - 1;
+            int led = -1;
+            if (p->state_address + 4 * keep == p->param_address)
+               keep--;
+            for (i = 0; i < p->num_writes && led < 0; i++)
+               if ((p->writes[i].value >> 26) == 3
+                     && p->writes[i].value != (0x0C000000u
+                        | ((p->code_address & 0x0FFFFFFFu) >> 2)))
+                  led = (int)i;
+            if (led >= 0)
+            {
+               unsigned own = led ? 0 : 1;
+               wr32(ram, p->writes[led].address, 0x0C000000u
+                     | ((p->code_address & 0x0FFFFFFFu) >> 2));
+               wr32(ram, p->writes[own].address, p->writes[own].original);
+               for (i = tail; i < p->code_words; i++)
+                  wr32(ram, p->code_address + 4 * i, 0);
+               wr32(ram, p->state_address + 4 * keep, 0x66u);
+               frame(ram);
+               check(code_is(ram, p) && sites_are(ram, p, 1),
+                     "a version added to an earlier one goes in");
+               check(rd32(ram, p->state_address + 4 * keep) == 0x66u
+                     && rd32(ram, p->param_address) == unit_param(p, val),
+                     "what the earlier version keeps is left as it is");
+               check(patch_manager_rate(59.94) == value_rate(val, 59.94),
+                     "the rate is the setting's with the added version in");
+               wr32(ram, p->writes[led].address, 0x0C000000u
+                     | ((p->code_address & 0x0FFFFFFFu) >> 2));
+               patch_manager_select(n, NULL);
+               frame(ram);
+               check(sites_are(ram, p, 0),
+                     "off takes an earlier version in the same place out");
+               patch_manager_select(n, val->value);
+               frame(ram);
+               check(code_is(ram, p) && sites_are(ram, p, 1),
+                     "and on again puts this one in");
+            }
+         }
+
+         /* an earlier version's constant: a site where this version
+          * changes an instruction's immediate alone holds another
+          * immediate. This version goes in, and off takes it out */
+         for (i = 0; i < p->num_writes; i++)
+            if ((p->writes[i].value & 0xFFFF0000u)
+                  == (p->writes[i].original & 0xFFFF0000u)
+                  && p->writes[i].value != p->writes[i].original)
+               break;
+         if (i < p->num_writes)
+         {
+            const uint32_t old = (p->writes[i].value & 0xFFFF0000u)
+               | ((p->writes[i].value + 0x10u) & 0xFFFFu);
+            wr32(ram, p->writes[i].address, old);
+            frame(ram);
+            check(sites_are(ram, p, 1),
+                  "an earlier version's constant is replaced by this one's");
+            wr32(ram, p->writes[i].address, old);
+            patch_manager_select(n, NULL);
+            frame(ram);
+            check(sites_are(ram, p, 0),
+                  "off takes an earlier version's constant out");
+            patch_manager_select(n, val->value);
+            frame(ram);
+            check(code_is(ram, p) && sites_are(ram, p, 1),
+                  "and on again puts this one in");
+         }
+
+         /* an earlier version in the same place led a word into the
+          * first stretch that this one leads into the second: the word
+          * goes there, what the code keeps is left, and off takes it out */
+         if (p->code_words > 2 && p->code2_words && p->state_words > 1)
+         {
+            unsigned keep = p->state_words - 1;
+            int led = -1;
+            if (p->state_address + 4 * keep == p->param_address)
+               keep--;
+            for (i = 0; i < p->num_writes && led < 0; i++)
+            {
+               uint32_t to = 0x80000000u
+                  | ((p->writes[i].value & 0x03FFFFFFu) << 2);
+               if ((p->writes[i].value >> 26) == 3 && to >= p->code2_address
+                     && to < p->code2_address + 4 * p->code2_words)
+                  led = (int)i;
+            }
+            if (led >= 0)
+            {
+               uint32_t was = 0x0C000000u
+                  | (((p->code_address + 8) & 0x0FFFFFFFu) >> 2);
+               wr32(ram, p->writes[led].address, was);
+               wr32(ram, p->state_address + 4 * keep, 0x77u);
+               frame(ram);
+               check(code_is(ram, p) && sites_are(ram, p, 1),
+                     "a word led into the first stretch is led into the second");
+               check(rd32(ram, p->state_address + 4 * keep) == 0x77u,
+                     "and what the code keeps is left as it is");
+               check(patch_manager_rate(59.94) == value_rate(val, 59.94),
+                     "and the rate is the setting's");
+               wr32(ram, p->writes[led].address, was);
+               patch_manager_select(n, NULL);
+               frame(ram);
+               check(sites_are(ram, p, 0),
+                     "off takes a word led into the first stretch out");
+               patch_manager_select(n, val->value);
+               frame(ram);
+               check(code_is(ram, p) && sites_are(ram, p, 1),
+                     "and on again leads it into the second");
+            }
+         }
+
+         /* an earlier version, its code elsewhere: left where it is, the
+          * words that led into it lead into this one, and off takes them
+          * out as it does this one's */
+         for (j = 0; j < p->num_old_code_addresses; j++)
+         {
+            uint32_t old   = p->old_code_addresses[j];
+            unsigned moved = 0;
+            uint32_t span  = 4 * p->num_gone;
+            int pass;
+
+            /* what of it the words below lead into: the entry points this
+             * version's words lead into, at the same offsets, and a word
+             * for each site it had that this one has not. Its code can
+             * reach past that, up to the next code (pm_old_code_end) */
+            for (i = 0; i < p->num_writes; i++)
+            {
+               uint32_t value  = p->writes[i].value;
+               uint32_t target = 0x80000000u | ((value & 0x03FFFFFFu) << 2);
+               if (((value >> 26) == 3 || (value >> 26) == 2)
+                     && target >= p->code_address
+                     && target < p->code_address + 4 * p->code_words
+                     && target - p->code_address + 4 > span)
+                  span = target - p->code_address + 4;
+            }
+            check((old + span <= p->state_address
+                     || old >= p->state_address + 4 * p->state_words)
+                  && (old + span <= p->code_address
+                     || old >= p->code_address + 4 * p->code_words),
+                  "an earlier version's code is clear of this one's");
+            /* passes 2 and 3: the earlier version had no word of its own
+             * at the last site, which is the game's own. Passes 4 and 5:
+             * it led one site to another of its entry points than this
+             * version leads it to, the next one along */
+            for (pass = 0; pass < 6; pass++)
+            {
+               unsigned other = pass >= 4;
+
+               memset(ram, 0, RAM_SIZE);
+               memset(unit_pmem, 0, PATCH_MANAGER_MEM_SIZE);
+               plant(ram, p);
+               for (i = 0; i < p->num_writes - (pass == 2 || pass == 3); i++)
+               {
+                  uint32_t value  = p->writes[i].value;
+                  uint32_t target = 0x80000000u | ((value & 0x03FFFFFFu) << 2);
+                  /* a jal, or a j (a stub of the patch's), into its
+                   * code */
+                  if (((value >> 26) == 3 || (value >> 26) == 2)
+                        && target >= p->code_address
+                        && target < p->code_address + 4 * p->code_words)
+                  {
+                     uint32_t entry = target - p->code_address;
+                     if (other && (value >> 26) == 3)
+                     {
+                        entry = entry ? entry - 8 : 8;
+                        other = 0;
+                     }
+                     wr32(ram, p->writes[i].address, (value & 0xFC000000u)
+                           | (((entry + old) & 0x0FFFFFFFu) >> 2));
+                     moved++;
+                  }
+                  else
+                     wr32(ram, p->writes[i].address, value);
+               }
+               /* the earlier version's words this one has not: a j into
+                * its code, or (pass 2) something else of the game's */
+               for (i = 0; i < p->num_gone; i++)
+                  wr32(ram, p->gone[i].address, pass == 2 ? 0x22222222u
+                        : 0x08000000u | (((old + 4 * i) & 0x0FFFFFFFu) >> 2));
+               wr32(ram, old, 0x11111111u);
+               if (p->state_words)
+                  wr32(ram, p->state_address + 4 * (p->state_words - 1),
+                        0x33333333u);
+               patch_manager_select(n, pass & 1 ? NULL : val->value);
+               frame(ram);
+               check(rd32(ram, old) == 0x11111111u,
+                     "an earlier version's code is left as it is");
+               if (!(pass & 1) && p->state_words
+                     && p->state_address + 4 * (p->state_words - 1)
+                        != p->param_address)
+                  check((rd32(ram, p->state_address
+                              + 4 * (p->state_words - 1)) == 0x33333333u)
+                        == ((p->flags & PATCH_MANAGER_STATE_KEPT) != 0),
+                        "what an earlier version kept is kept where the "
+                        "patch says so, and cleared where not");
+               for (i = 0; i < p->num_gone; i++)
+                  check(rd32(ram, p->gone[i].address) == (pass == 2
+                           ? 0x22222222u : p->gone[i].original),
+                        "an earlier version's word this one has not is the "
+                        "game's again, and nothing else there is touched");
+               if (pass & 1)
+                  check(sites_are(ram, p, 0),
+                        "off takes an earlier version out");
+               else
+                  check(sites_are(ram, p, 1) && code_is(ram, p)
+                        && rd32(ram, p->param_address) == unit_param(p, val),
+                        "an earlier version is led into this one");
+            }
+            check(moved, "an earlier version had words leading into its code");
+            patch_manager_select(n, val->value);
+            memset(ram, 0, RAM_SIZE);
+            memset(unit_pmem, 0, PATCH_MANAGER_MEM_SIZE);
+            plant(ram, p);
+            frame(ram);
+         }
+
+         /* a value it has not: off */
+         patch_manager_select(n, "no such value");
+         check(patch_manager_rate(59.94) == 59.94, "an unknown value is off");
+         patch_manager_select(n, val->value);
+
+         /* the parts of the game that come and go: a part's words are
+          * put in when the part is loaded, left alone while another
+          * part is where it goes, put in again when it comes back, and
+          * not while the patch's own words are not in */
+         for (j = 0; j < p->num_groups; j++)
+         {
+            const patch_manager_group_t *g = &p->groups[j];
+            unsigned k;
+
+            /* a Real group goes in with that type only */
+            patch_manager_set_fps_type(g->real != 0);
+            check(g->num_writes != 0, "a group has words");
+            if (g->code_words)
+            {
+               uint32_t lo = g->code_address, hi = lo + 4 * g->code_words;
+               check(!(lo & 3) && in_memory(lo, 4 * g->code_words),
+                     "a group's code is in the console's memory or patch"
+                     " memory");
+               check(hi <= p->state_address
+                     || lo >= p->code_address + 4 * p->code_words,
+                     "a group's code is clear of the patch's");
+               for (k = 0; k < g->num_writes; k++)
+                  check(g->writes[k].address < lo
+                        || g->writes[k].address >= hi,
+                        "a group's word is outside its code");
+            }
+            for (k = 0; k < g->num_writes; k++)
+               check(g->writes[k].value != g->writes[k].original,
+                     "a group's word changes something");
+            /* a hook replaces a control transfer of the game's (jal, j,
+             * jr), and one that enters the group's code enters a stub
+             * (a j, its first word: the stub keeps every register the
+             * game can see, and the jal's return address is the game's) */
+            for (k = 0; k < g->num_writes; k++)
+            {
+               uint32_t was = g->writes[k].original;
+               uint32_t now = g->writes[k].value;
+               uint32_t to  = (now & 0x03FFFFFFu) << 2 | 0x80000000u;
+
+               /* a Real group may edit the game's logic for the shorter
+                * tick in place (rr/real/real_edits.py), and call its own
+                * helpers, leaves that keep every register the game has
+                * live there */
+               if (g->real)
+                  continue;
+               check((was >> 26) == 2 || (was >> 26) == 3
+                     || (was & 0xFC1FFFFFu) == 8u,
+                     "a group's word replaces a jal, a j or a jr");
+               if (g->code_words && (now >> 26) == 3
+                     && to >= g->code_address
+                     && to < g->code_address + 4 * g->code_words)
+               {
+                  check(!(to & 7), "a hook enters its code at a stub");
+                  check((g->code[(to - g->code_address) / 4] >> 26) == 2,
+                        "a stub of a group's code is a j");
+               }
+            }
+            group_put(ram, g, GROUP_OTHER);
+            frame(ram);
+            check(group_is(ram, g, GROUP_OTHER) && !written_calls,
+                  "another part where a group goes is left alone");
+            if ((g->real && !val->real_den)
+                  || (g->ready.address == p->param_address
+                     && !(val->param & g->ready.mask)))
+            {
+               /* a condition on the setting that this one does not
+                * meet: the group stays out */
+               group_put(ram, g, GROUP_OWN);
+               frame(ram);
+               check(group_is(ram, g, GROUP_OWN),
+                     "a group whose condition the setting does not meet"
+                     " stays out");
+               continue;
+            }
+            group_put(ram, g, GROUP_OWN);
+            frame(ram);
+            /* the part a group is written over has to have stopped
+             * changing: at the first sight of it that takes a sync */
+            if (!group_is(ram, g, GROUP_PATCHED))
+               frame(ram);
+            check(group_is(ram, g, GROUP_PATCHED),
+                  "a group is put in when its part is loaded");
+            for (k = 0; k < g->num_writes; k++)
+               check(was_written(g->writes[k].address),
+                     "each word of a group put in is reported");
+            frame(ram);
+            check(!written_calls, "a group that is in is not written again");
+            group_put(ram, g, GROUP_OTHER);
+            frame(ram);
+            group_put(ram, g, GROUP_OWN);
+            frame(ram);
+            if (!group_is(ram, g, GROUP_PATCHED))
+               frame(ram);
+            check(group_is(ram, g, GROUP_PATCHED),
+                  "a group is put in again when its part comes back");
+            /* not without the patch's own words */
+            plant(ram, p);
+            group_put(ram, g, GROUP_OWN);
+            patch_manager_select(n, NULL);
+            frame(ram);
+            check(group_is(ram, g, GROUP_OWN),
+                  "a group stays out while the patch is off");
+            patch_manager_select(n, val->value);
+            frame(ram);
+            check(sites_are(ram, p, 1) && group_is(ram, g, GROUP_PATCHED),
+                  "the patch and then its group go in");
+         }
+         patch_manager_set_fps_type(0);
+
+         /* off: the game's words, the code left */
+         patch_manager_select(n, NULL);
+         frame(ram);
+         check(sites_are(ram, p, 0), "off puts the game's words back");
+         check(code_is(ram, p), "off leaves the code");
+         for (i = 0; i < p->num_writes; i++)
+            check(was_written(p->writes[i].address),
+                  "each word put back is reported");
+         frame(ram);
+         check(!written_calls, "a patch that is off is not written again");
+         for (j = 0; j < p->num_groups; j++)
+            check(group_is(ram, &p->groups[j], GROUP_OWN),
+                  "off puts a group's words back");
+      }
+   }
+   shared_sets(game);
+   ready_test(ram);
+   patch_manager_set_game(NULL);
+   check(!patch_manager_game(), "no game is no game");
+   {
+      const patch_manager_loop_t *loops = (const patch_manager_loop_t *)ram;
+      check(!patch_manager_loops(&loops) && !loops, "and has no loops");
+   }
+   patch_manager_set_memory(NULL, 0);
+   free(unit_pmem);
+   unit_pmem = NULL;
+   free(ram);
+   return failures != 0;
+}
+
+/* ---- core ------------------------------------------------------------- */
+
+#define SECTOR 2352
+
+/* A Mode 2 Form 1 sector's error codes, which the core checks */
+static uint32_t edc_table[256];
+static uint8_t ecc_f[256];
+static uint8_t ecc_b[256];
+
+static void ecc_tables(void)
+{
+   unsigned i, j;
+   for (i = 0; i < 256; i++)
+   {
+      uint32_t edc = i;
+      unsigned f   = (i << 1) ^ ((i & 0x80) ? 0x11D : 0);
+      for (j = 0; j < 8; j++)
+         edc = (edc >> 1) ^ ((edc & 1) ? 0xD8018001u : 0);
+      edc_table[i]  = edc;
+      ecc_f[i]      = (uint8_t)f;
+      ecc_b[i ^ f]  = (uint8_t)i;
+   }
+}
+
+static void ecc_block(const uint8_t *src, unsigned major_count,
+      unsigned minor_count, unsigned major_mult, unsigned minor_inc,
+      uint8_t *dest)
+{
+   unsigned size = major_count * minor_count;
+   unsigned major, minor;
+   for (major = 0; major < major_count; major++)
+   {
+      unsigned index = (major >> 1) * major_mult + (major & 1);
+      uint8_t a      = 0;
+      uint8_t b      = 0;
+      for (minor = 0; minor < minor_count; minor++)
+      {
+         uint8_t t = src[index];
+         index    += minor_inc;
+         if (index >= size)
+            index -= size;
+         a ^= t;
+         b ^= t;
+         a  = ecc_f[a];
+      }
+      a                         = ecc_b[ecc_f[a] ^ b];
+      dest[major]               = a;
+      dest[major + major_count] = a ^ b;
+   }
+}
+
+static void put_sector(FILE *f, unsigned lba, const uint8_t *data)
+{
+   static uint8_t raw[SECTOR];
+   uint8_t address[4];
+   uint32_t edc = 0;
+   unsigned a   = lba + 150;
+   unsigned i;
+
+   if (!edc_table[1])
+      ecc_tables();
+   memset(raw, 0, sizeof(raw));
+   memset(raw + 1, 0xFF, 10);
+   raw[12] = (uint8_t)(((a / 75 / 60) / 10) << 4 | ((a / 75 / 60) % 10));
+   raw[13] = (uint8_t)((((a / 75) % 60) / 10) << 4 | (((a / 75) % 60) % 10));
+   raw[14] = (uint8_t)(((a % 75) / 10) << 4 | ((a % 75) % 10));
+   raw[15] = 2;
+   if (data)
+      memcpy(raw + 24, data, 2048);
+   for (i = 16; i < 2072; i++)
+      edc = (edc >> 8) ^ edc_table[(edc ^ raw[i]) & 0xFF];
+   raw[2072] = (uint8_t)edc;
+   raw[2073] = (uint8_t)(edc >> 8);
+   raw[2074] = (uint8_t)(edc >> 16);
+   raw[2075] = (uint8_t)(edc >> 24);
+   /* Mode 2's parity is worked out with the address clear */
+   memcpy(address, raw + 12, 4);
+   memset(raw + 12, 0, 4);
+   ecc_block(raw + 12, 86, 24, 2, 86, raw + 2076);
+   ecc_block(raw + 12, 52, 43, 86, 88, raw + 2248);
+   memcpy(raw + 12, address, 4);
+   fwrite(raw, 1, SECTOR, f);
+}
+
+static void dir_record(uint8_t *d, const char *name, unsigned name_len,
+      unsigned lba, unsigned size, int dir)
+{
+   unsigned len = 33 + name_len + !(name_len & 1);
+   memset(d, 0, len);
+   d[0]  = (uint8_t)len;
+   d[2]  = (uint8_t)lba;
+   d[9]  = (uint8_t)lba;
+   d[10] = (uint8_t)size;
+   d[11] = (uint8_t)(size >> 8);
+   d[16] = (uint8_t)(size >> 8);
+   d[17] = (uint8_t)size;
+   d[25] = dir ? 2 : 0;
+   d[28] = 1;
+   d[31] = 1;
+   d[32] = (uint8_t)name_len;
+   memcpy(d + 33, name, name_len);
+}
+
+/* A disc: a volume whose root has SYSTEM.CNF, with boot as its BOOT line's
+ * value. No file of that name need be there for the core to know the disc */
+static int write_disc(const char *base, const char *boot)
+{
+   static uint8_t s[2048];
+   char path[256];
+   char cnf[128];
+   FILE *f;
+   unsigned i;
+
+   sprintf(path, "%s.cue", base);
+   f = fopen(path, "wb");
+   if (!f)
+      return 0;
+   fprintf(f, "FILE \"%s.bin\" BINARY\n  TRACK 01 MODE2/2352\n"
+         "    INDEX 01 00:00:00\n", base);
+   fclose(f);
+
+   sprintf(path, "%s.bin", base);
+   f = fopen(path, "wb");
+   if (!f)
+      return 0;
+   for (i = 0; i < 16; i++)
+      put_sector(f, i, NULL);
+   /* the primary volume descriptor, its root at 18; the terminator */
+   memset(s, 0, sizeof(s));
+   s[0] = 1;
+   memcpy(s + 1, "CD001", 5);
+   s[6] = 1;
+   dir_record(s + 156, "\0", 1, 18, 2048, 1);
+   put_sector(f, 16, s);
+   memset(s, 0, sizeof(s));
+   s[0] = 0xFF;
+   memcpy(s + 1, "CD001", 5);
+   put_sector(f, 17, s);
+   /* the root: itself, its parent, SYSTEM.CNF at 19 */
+   sprintf(cnf, "BOOT = %s\r\nTCB = 4\r\nEVENT = 10\r\nSTACK = 801FFF00\r\n",
+         boot);
+   memset(s, 0, sizeof(s));
+   dir_record(s, "\0", 1, 18, 2048, 1);
+   dir_record(s + 34, "\1", 1, 18, 2048, 1);
+   dir_record(s + 68, "SYSTEM.CNF;1", 12, 19, (unsigned)strlen(cnf), 0);
+   put_sector(f, 18, s);
+   memset(s, 0, sizeof(s));
+   memcpy(s, cnf, strlen(cnf));
+   put_sector(f, 19, s);
+   for (i = 20; i < 400; i++)
+      put_sector(f, i, NULL);
+   fclose(f);
+   return 1;
+}
+
+struct core
+{
+   void (*set_environment)(retro_environment_t);
+   void (*set_video_refresh)(retro_video_refresh_t);
+   void (*set_audio_sample)(retro_audio_sample_t);
+   void (*set_audio_sample_batch)(retro_audio_sample_batch_t);
+   void (*set_input_poll)(retro_input_poll_t);
+   void (*set_input_state)(retro_input_state_t);
+   void (*init)(void);
+   void (*deinit)(void);
+   bool (*load_game)(const struct retro_game_info *);
+   void (*unload_game)(void);
+   void (*run)(void);
+   void (*get_system_av_info)(struct retro_system_av_info *);
+   void *(*get_memory_data)(unsigned);
+   size_t (*serialize_size)(void);
+   bool (*serialize)(void *, size_t);
+   bool (*unserialize)(const void *, size_t);
+   void (*cheat_set)(unsigned, bool, const char *);
+   void (*cheat_reset)(void);
+};
+
+/* The frontend: the patch's option as value says, everything else at its
+ * default; what the core set its options to, and the frame rate it gave */
+static const char *opt_key;
+static const char *opt_value;
+/* a setting of the game's first patch that is on: the paths that know free
+ * code run with one selected, the console's own with every patch off */
+static const char *lane_on;
+/* one more option, for the CPU's dynarec */
+#define PIC_NONE 0xFFFFFFFFu
+/* What host_video saw of the last frame: the colour at its centre, how
+ * many of its pixels have it and a number for all of them; PIC_NONE for a
+ * frame repeated */
+static uint32_t pic_colour;
+static unsigned long pic_pixels;
+static uint32_t pic_hash;
+static int can_dupe;
+
+/* More options of the core's, for the picture test */
+#define PIC_OPTS 4
+static const char *pic_opt_key[PIC_OPTS];
+static const char *pic_opt_value[PIC_OPTS];
+
+static const char *extra_key;
+static const char *extra_value;
+/* PGXP's mode, NULL for the core's own */
+static const char *pgxp_mode;
+/* a frontend that takes states of a size the core gives, as RetroArch */
+static int variable_size;
+static bool opt_updated;
+static int saw_category;
+static int saw_option;
+static double fps_now;
+static double sample_rate_now;
+static unsigned long audio_frames;
+/* The CPU clock option's value, NULL for none */
+static const char *cpu_scale;
+/* The 8 MiB RAM option's value, NULL for the console's 2 MiB */
+static const char *pm_test_ram_8mb;
+#ifdef HAVE_HW
+#define OPT_CPU_FREQ_SCALE "beetle_psx_hw_cpu_freq_scale"
+#define OPT_CPU_DYNAREC    "beetle_psx_hw_cpu_dynarec"
+#define OPT_LANE_TIME      "beetle_psx_hw_patch_lane_time"
+#define OPT_LANE_HOOK      "beetle_psx_hw_patch_lane_hook"
+#define OPT_PGXP_MODE      "beetle_psx_hw_pgxp_mode"
+#define OPT_INTERNAL_RES   "beetle_psx_hw_internal_resolution"
+#define OPT_GPU_THREAD     "beetle_psx_hw_gpu_thread"
+#define OPT_FRAME_DUPING   "beetle_psx_hw_frame_duping"
+#define OPT_ENABLE_8MB_RAM "beetle_psx_hw_enable_8mb_ram"
+#else
+#define OPT_CPU_FREQ_SCALE "beetle_psx_cpu_freq_scale"
+#define OPT_CPU_DYNAREC    "beetle_psx_cpu_dynarec"
+#define OPT_LANE_TIME      "beetle_psx_patch_lane_time"
+#define OPT_LANE_HOOK      "beetle_psx_patch_lane_hook"
+#define OPT_PGXP_MODE      "beetle_psx_pgxp_mode"
+#define OPT_INTERNAL_RES   "beetle_psx_internal_resolution"
+#define OPT_GPU_THREAD     "beetle_psx_gpu_thread"
+#define OPT_FRAME_DUPING   "beetle_psx_frame_duping"
+#define OPT_ENABLE_8MB_RAM "beetle_psx_enable_8mb_ram"
+#endif
+/* every patch's option starts at the patch's default */
+static int defaults_ok;
+static const patch_manager_game_t *opt_game;
+
+static void scan_options(const struct retro_core_options_v2 *o)
+{
+   const struct retro_core_option_v2_category *c;
+   const struct retro_core_option_v2_definition *d;
+
+   saw_category = 0;
+   saw_option   = 0;
+   defaults_ok  = 1;
+   if (!o)
+      return;
+   for (d = o->definitions; d && d->key; d++)
+   {
+      unsigned n;
+      for (n = 0; opt_game && n < opt_game->num_patches; n++)
+      {
+         const patch_manager_patch_t *p = &opt_game->patches[n];
+         const char *want = p->default_value ? p->default_value : "disabled";
+         if (!strcmp(d->key, p->key)
+               && (!d->default_value || strcmp(d->default_value, want)))
+            defaults_ok = 0;
+      }
+   }
+   for (c = o->categories; c && c->key; c++)
+      if (!strcmp(c->key, "patch_manager"))
+         saw_category = 1;
+   for (d = o->definitions; d && d->key; d++)
+      if (opt_key && !strcmp(d->key, opt_key) && d->category_key
+            && !strcmp(d->category_key, "patch_manager"))
+         saw_option = 1;
+}
+
+/* the turns the core says it passed, as a game is unloaded */
+static unsigned long turns_passed;
+/* the times the core said its dynarec stopped at a bad load or store */
+static unsigned long dynarec_faults;
+
+static void RETRO_CALLCONV host_log(enum retro_log_level level,
+      const char *fmt, ...)
+{
+   (void)level;
+   if (fmt && strstr(fmt, "Segfault at cycle"))
+      dynarec_faults++;
+   if (fmt && strstr(fmt, "turns of waiting loops"))
+   {
+      va_list ap;
+      va_start(ap, fmt);
+      turns_passed = va_arg(ap, unsigned long);
+      va_end(ap);
+   }
+}
+
+static bool RETRO_CALLCONV host_env(unsigned cmd, void *data)
+{
+   switch (cmd)
+   {
+      case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+         ((struct retro_log_callback *)data)->log = host_log;
+         return true;
+      case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+         return true;
+      case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+      case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+         *(const char **)data = ".";
+         return true;
+      case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
+         *(unsigned *)data = 2;
+         return true;
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+         scan_options((const struct retro_core_options_v2 *)data);
+         return true;
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL:
+         scan_options(((const struct retro_core_options_v2_intl *)data)->us);
+         return true;
+      case RETRO_ENVIRONMENT_GET_VARIABLE:
+      {
+         struct retro_variable *var = (struct retro_variable *)data;
+         var->value = NULL;
+         if (var->key && opt_key && opt_value && !strcmp(var->key, opt_key))
+         {
+            var->value = opt_value;
+            return true;
+         }
+         if (var->key && extra_key && extra_value
+               && !strcmp(var->key, extra_key))
+         {
+            var->value = extra_value;
+            return true;
+         }
+         if (var->key && pgxp_mode && !strcmp(var->key, OPT_PGXP_MODE))
+         {
+            var->value = pgxp_mode;
+            return true;
+         }
+         if (var->key)
+         {
+            unsigned i;
+            for (i = 0; i < PIC_OPTS; i++)
+               if (pic_opt_key[i] && !strcmp(var->key, pic_opt_key[i]))
+               {
+                  var->value = pic_opt_value[i];
+                  return true;
+               }
+         }
+         if (var->key && pm_test_ram_8mb
+               && !strcmp(var->key, OPT_ENABLE_8MB_RAM))
+         {
+            var->value = pm_test_ram_8mb;
+            return true;
+         }
+         if (var->key && cpu_scale
+               && !strcmp(var->key, OPT_CPU_FREQ_SCALE))
+         {
+            var->value = cpu_scale;
+            return true;
+         }
+         return false;
+      }
+      case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+         *(bool *)data = opt_updated;
+         opt_updated   = false;
+         return true;
+      case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
+         fps_now = ((const struct retro_system_av_info *)data)->timing.fps;
+         sample_rate_now =
+            ((const struct retro_system_av_info *)data)->timing.sample_rate;
+         return true;
+      case RETRO_ENVIRONMENT_SET_GEOMETRY:
+         return true;
+      case RETRO_ENVIRONMENT_GET_CAN_DUPE:
+         *(bool *)data = can_dupe != 0;
+         return true;
+      case RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS:
+         if (!variable_size)
+            return false;
+         *(uint64_t *)data |= RETRO_SERIALIZATION_QUIRK_FRONT_VARIABLE_SIZE;
+         return true;
+   }
+   return false;
+}
+
+static void RETRO_CALLCONV host_video(const void *d, unsigned w, unsigned h,
+      size_t p)
+{
+   pic_colour = PIC_NONE;
+   pic_pixels = 0;
+   pic_hash   = 0;
+   if (d && w && h)
+   {
+      const uint8_t *row = (const uint8_t *)d;
+      unsigned x, y;
+      uint32_t px;
+      memcpy(&pic_colour, row + (size_t)(h / 2) * p + (size_t)(w / 2) * 4, 4);
+      pic_colour &= 0xFFFFFFu;
+      pic_hash    = 2166136261u ^ w ^ (h << 16);
+      for (y = 0; y < h; y++, row += p)
+         for (x = 0; x < w; x++)
+         {
+            memcpy(&px, row + (size_t)x * 4, 4);
+            px &= 0xFFFFFFu;
+            if (px == pic_colour)
+               pic_pixels++;
+            pic_hash = (pic_hash ^ px) * 16777619u;
+         }
+   }
+}
+
+static void RETRO_CALLCONV host_audio(int16_t l, int16_t r)
+{
+   (void)l; (void)r;
+   audio_frames++;
+}
+
+static size_t RETRO_CALLCONV host_audio_batch(const int16_t *d, size_t n)
+{
+   (void)d;
+   audio_frames += (unsigned long)n;
+   return n;
+}
+
+static void RETRO_CALLCONV host_poll(void) { }
+
+static int16_t RETRO_CALLCONV host_input(unsigned a, unsigned b, unsigned c,
+      unsigned d)
+{
+   (void)a; (void)b; (void)c; (void)d;
+   return 0;
+}
+
+static int core_syms(core_handle_t h, struct core *c)
+{
+#define SYM(field, name) \
+   do { \
+      core_proc_t s = CORE_SYM(h, name); \
+      if (!s) { printf("FAIL: the core has no %s\n", name); return 0; } \
+      memcpy(&c->field, &s, sizeof(s)); \
+   } while (0)
+   SYM(set_environment,        "retro_set_environment");
+   SYM(set_video_refresh,      "retro_set_video_refresh");
+   SYM(set_audio_sample,       "retro_set_audio_sample");
+   SYM(set_audio_sample_batch, "retro_set_audio_sample_batch");
+   SYM(set_input_poll,         "retro_set_input_poll");
+   SYM(set_input_state,        "retro_set_input_state");
+   SYM(init,                   "retro_init");
+   SYM(deinit,                 "retro_deinit");
+   SYM(load_game,              "retro_load_game");
+   SYM(unload_game,            "retro_unload_game");
+   SYM(run,                    "retro_run");
+   SYM(get_system_av_info,     "retro_get_system_av_info");
+   SYM(get_memory_data,        "retro_get_memory_data");
+   SYM(serialize_size,         "retro_serialize_size");
+   SYM(serialize,              "retro_serialize");
+   SYM(unserialize,            "retro_unserialize");
+   SYM(cheat_set,              "retro_cheat_set");
+   SYM(cheat_reset,            "retro_cheat_reset");
+#undef SYM
+   return 1;
+}
+
+static int load(struct core *c, const char *cue)
+{
+   struct retro_game_info info;
+   struct retro_system_av_info av;
+
+   c->set_environment(host_env);
+   c->set_video_refresh(host_video);
+   c->set_audio_sample(host_audio);
+   c->set_audio_sample_batch(host_audio_batch);
+   c->set_input_poll(host_poll);
+   c->set_input_state(host_input);
+   c->init();
+   memset(&info, 0, sizeof(info));
+   info.path = cue;
+   if (!c->load_game(&info))
+   {
+      printf("FAIL: the core does not load %s\n", cue);
+      c->deinit();
+      return 0;
+   }
+   c->get_system_av_info(&av);
+   fps_now         = av.timing.fps;
+   sample_rate_now = av.timing.sample_rate;
+   return 1;
+}
+
+static void unload(struct core *c)
+{
+   c->unload_game();
+   c->deinit();
+}
+
+/* frames run, past the console's first ones after power on, and the sound
+ * frames a second they made at the rate given */
+static double sound_rate(struct core *c, unsigned frames)
+{
+   unsigned i;
+   for (i = 0; i < 30; i++)
+      c->run();
+   audio_frames = 0;
+   for (i = 0; i < frames; i++)
+      c->run();
+   return (double)audio_frames * fps_now / frames;
+}
+
+/* pmem from the core's: the "data" entry of a savestate's PMEMD section
+ * (mednafen/state.c: a 32-byte header; sections of a 32-byte name and a
+ * size; entries of a length-prefixed name, a size and the bytes) */
+static int core_pmem(struct core *c)
+{
+   size_t size = c->serialize_size(), at = 32;
+   uint8_t *st = (uint8_t *)malloc(size ? size : 1);
+   int found   = 0;
+
+   if (!unit_pmem)
+      unit_pmem = (uint8_t *)calloc(1, PATCH_MANAGER_MEM_SIZE);
+   if (!unit_pmem)
+   {
+      free(st);
+      return 0;
+   }
+   memset(unit_pmem, 0, PATCH_MANAGER_MEM_SIZE);
+   if (!st || !c->serialize(st, size))
+   {
+      free(st);
+      return 0;
+   }
+   while (at + 36 <= size && !found)
+   {
+      uint32_t len = rd32le(st + at + 32);
+      size_t   e   = at + 36, end = at + 36 + len;
+      if (end > size || !st[at])
+         break;
+      if (!strcmp((const char *)st + at, "PMEMD"))
+         while (e < end)
+         {
+            unsigned n   = st[e];
+            uint32_t bytes = rd32le(st + e + 1 + n);
+            if (n == 4 && !memcmp(st + e + 1, "data", 4)
+                  && bytes <= PATCH_MANAGER_MEM_SIZE)
+            {
+               memcpy(unit_pmem, st + e + 5 + n, bytes);
+               found = 1;
+            }
+            e += 5 + n + bytes;
+         }
+      at = end;
+   }
+   free(st);
+   return found;
+}
+
+static int about(double a, double b)
+{
+   double d = a - b;
+   return d < b * 0.01 && d > -b * 0.01;
+}
+
+/* The BIOS image's program, from the console's reset vector: a loop that
+ * writes PATCH_MANAGER_IDLE_PORT and counts its turns in the word at
+ * IDLE_COUNT, and calls the routine whose address is in the word at
+ * IDLE_HOOK while that is not zero */
+#define IDLE_COUNT 0x400u
+#define IDLE_HOOK  0x404u
+#define HOOK_DONE  0x408u
+#define HOOK_CALLS 0x40Cu
+#define HOOK_CODE  0x800u
+#define HOOK_STACK 0x2000u
+static const uint32_t idle_loop[] = {
+   0x3C080000u | (PATCH_MANAGER_IDLE_PORT >> 16),     /* lui   $t0, port  */
+   0x35080000u | (PATCH_MANAGER_IDLE_PORT & 0xFFFFu), /* ori   $t0, port  */
+   0x3C098000u,                                       /* lui   $t1, 0x8000 */
+   0xAD000000u,                                       /* sw    $0, ($t0)  */
+   0x8D2A0000u | IDLE_COUNT,                          /* lw    $t2, ($t1) */
+   0x8D2B0000u | IDLE_HOOK,                           /* lw    $t3, ($t1) */
+   0x254A0001u,                                       /* addiu $t2, 1     */
+   0x1160FFFBu,                                       /* beqz  $t3, the sw */
+   0xAD2A0000u | IDLE_COUNT,                          /* sw    $t2, ($t1) */
+   0x0160F809u,                                       /* jalr  $t3        */
+   0x00000000u,                                       /* nop              */
+   0x0BF00000u,                                       /* j     the start  */
+   0x00000000u                                        /* nop              */
+};
+
+/* A call of the game's loop that a patch leaves to the first loop of a
+ * tick: where the loop makes it, the routine it calls, and where in the
+ * patch's state the count of the tick's loops is, zero on the first */
+struct tick_call
+{
+   const char *serial;
+   uint32_t site;
+   uint32_t routine;
+   uint32_t loop_word;
+};
+
+static const struct tick_call tick_calls[] = {
+   /* the routine that brings in rows of texture, as far as the view has
+    * come since the handler last looked: started again by a loop that
+    * has no handler, it loses its place */
+   {"SCUS-94300", 0x80011C4Cu, 0x80037A40u, 4}
+};
+
+#define JAL_WORD(a) (0x0C000000u | (((a) & 0x0FFFFFFFu) >> 2))
+
+/* Does the patch replace the word at site: the call is that patch's */
+static int writes_at(const patch_manager_patch_t *p, uint32_t site)
+{
+   unsigned i;
+   for (i = 0; i < p->num_writes; i++)
+      if (p->writes[i].address == site)
+         return 1;
+   return 0;
+}
+
+/* Runs the patch's entry point for that call on the console, on a loop
+ * that is not a tick's first and then on one that is, with a routine
+ * that counts its calls where the game's is. The calls counted, or -1
+ * where the patch does not replace the call or the console did not get
+ * through */
+static int tick_call_count(struct core *c, uint8_t *ram,
+      const patch_manager_patch_t *p, const struct tick_call *t)
+{
+   uint32_t entry = 0;
+   uint32_t state = p->state_address + t->loop_word;
+   uint32_t a     = HOOK_CODE;
+   unsigned i;
+
+   for (i = 0; i < p->num_writes; i++)
+      if (p->writes[i].address == t->site
+            && (p->writes[i].value >> 26) == 3)
+         entry = 0x80000000u | ((p->writes[i].value & 0x03FFFFFFu) << 2);
+   if (entry < p->code_address
+         || entry >= p->code_address + 4 * p->code_words)
+      return -1;
+
+   /* the routine: count, and back */
+   wr32(ram, t->routine + 0x00, 0x3C098000u);              /* lui $t1, 0x8000 */
+   wr32(ram, t->routine + 0x04, 0x8D280000u | HOOK_CALLS); /* lw $t0, ($t1) */
+   wr32(ram, t->routine + 0x08, 0x00000000u);
+   wr32(ram, t->routine + 0x0C, 0x25080001u);              /* addiu $t0, 1 */
+   wr32(ram, t->routine + 0x10, 0x03E00008u);              /* jr $ra */
+   wr32(ram, t->routine + 0x14, 0xAD280000u | HOOK_CALLS); /* sw $t0, ($t1) */
+
+   /* the hook: a stack, the entry point on a later loop of a tick, then
+    * on its first; the hook off and the word that says so */
+#define EMIT(w) do { wr32(ram, a, (w)); a += 4; } while (0)
+   EMIT(0x3C1D8000u);                              /* lui $sp, 0x8000 */
+   EMIT(0x37BD0000u | HOOK_STACK);                 /* ori $sp, stack */
+   EMIT(0x27BDFFE0u);                              /* addiu $sp, -32 */
+   EMIT(0xAFBF001Cu);                              /* sw $ra, 28($sp) */
+   EMIT(0x3C100000u | (state >> 16));              /* lui $s0, state */
+   EMIT(0x36100000u | (state & 0xFFFFu));          /* ori $s0, state */
+   EMIT(0x34080001u);                              /* ori $t0, $0, 1 */
+   EMIT(JAL_WORD(entry));
+   EMIT(0xAE080000u);                              /* sw $t0, ($s0) */
+   EMIT(JAL_WORD(entry));
+   EMIT(0xAE000000u);                              /* sw $0, ($s0) */
+   EMIT(0x3C098000u);                              /* lui $t1, 0x8000 */
+   EMIT(0xAD200000u | IDLE_HOOK);                  /* sw $0, hook */
+   EMIT(0x34080001u);                              /* ori $t0, $0, 1 */
+   EMIT(0xAD280000u | HOOK_DONE);                  /* sw $t0, done */
+   EMIT(0x8FBF001Cu);                              /* lw $ra, 28($sp) */
+   EMIT(0x00000000u);
+   EMIT(0x03E00008u);                              /* jr $ra */
+   EMIT(0x27BD0020u);                              /* addiu $sp, 32 */
+#undef EMIT
+   wr32(ram, HOOK_CALLS, 0);
+   wr32(ram, HOOK_DONE, 0);
+   wr32(ram, IDLE_HOOK, 0x80000000u | HOOK_CODE);
+   for (i = 0; i < 4 && !rd32(ram, HOOK_DONE); i++)
+      c->run();
+   wr32(ram, IDLE_HOOK, 0);
+   if (!rd32(ram, HOOK_DONE))
+      return -1;
+   return (int)rd32(ram, HOOK_CALLS);
+}
+
+/* The loop's turns in ten frames */
+static uint32_t idle_turns(struct core *c)
+{
+   const uint8_t *ram = (const uint8_t *)
+      c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   uint32_t from;
+   unsigned i;
+   if (!ram)
+      return 0;
+   c->run();
+   from = rd32(ram, IDLE_COUNT);
+   for (i = 0; i < 10; i++)
+      c->run();
+   return rd32(ram, IDLE_COUNT) - from;
+}
+
+
+
+static int core_test(const char *core_path, const char *serial)
+{
+   const patch_manager_game_t *game = patch_manager_find(serial);
+   core_handle_t h                  = CORE_OPEN(core_path);
+   struct core c;
+   char boot[64];
+   double base_fps;
+   uint32_t base_idle, v_idle;
+   unsigned n, v;
+   FILE *f;
+
+   opt_game = game;
+   if (!game)
+   {
+      printf("FAIL: no patches for %s\n", serial);
+      return 1;
+   }
+   if (!h || !core_syms(h, &c))
+   {
+      printf("FAIL: cannot open %s\n", core_path);
+      return 1;
+   }
+   /* the core has its own BIOS; one it finds here must not be a real
+    * one. This one is idle_loop, and nothing after it */
+   f = fopen("scph5501.bin", "wb");
+   if (f)
+   {
+      static uint8_t rom[4096];
+      unsigned i;
+      for (i = 0; i < sizeof(idle_loop) / sizeof(idle_loop[0]); i++)
+         wr32(rom, 4 * i, idle_loop[i]);
+      fwrite(rom, 1, sizeof(rom), f);
+      memset(rom, 0, sizeof(rom));
+      for (i = 1; i < 128; i++)
+         fwrite(rom, 1, sizeof(rom), f);
+      fclose(f);
+   }
+   /* SLUS-012.34: cdrom:SLUS-012.34;1 */
+   sprintf(boot, "cdrom:%.8s.%.2s;1", serial, serial + 8);
+   if (!write_disc("pm_patched", boot)
+         || !write_disc("pm_other", "cdrom:XXXX-000.00;1"))
+   {
+      printf("FAIL: cannot write the discs\n");
+      return 1;
+   }
+
+   /* a disc of another serial: no category */
+   opt_key   = game->patches[0].key;
+   opt_value = NULL;
+   if (!load(&c, "pm_other.cue"))
+      return 1;
+   check(!saw_category && !saw_option,
+         "a disc without patches has no Patch Manager category");
+   base_fps  = fps_now;
+   base_idle = idle_turns(&c);
+   check(base_idle > 1000,
+         "a write to the idle port is a write to nothing without patches");
+   unload(&c);
+
+   for (n = 0; n < game->num_patches; n++)
+   {
+      const patch_manager_patch_t *p = &game->patches[n];
+
+      opt_key = p->key;
+      for (v = 0; v < p->num_values; v++)
+      {
+         const patch_manager_value_t *val = &p->values[v];
+         double want_fps = value_rate(val, base_fps);
+         uint8_t *ram;
+         unsigned i;
+
+         opt_value = val->value;
+         /* a patch that keeps what it needs past 2 MiB goes in only on a
+          * console with 8 MiB (on 2 MiB it stays out: unit) */
+         pm_test_ram_8mb = (p->flags & PATCH_MANAGER_EXPANSION_RAM)
+            ? "enabled" : NULL;
+         if (!load(&c, "pm_patched.cue"))
+            return 1;
+         check(saw_category && saw_option,
+               "the disc has its patch's option in the Patch Manager category");
+         check(defaults_ok, "each patch's option starts at its default");
+         check(about(fps_now, base_fps),
+               "the frame rate is the console's until the patch is in");
+         v_idle = idle_turns(&c);
+         /* (with the console's own time kept the GPU's event stays real, so
+          * the next event is at most EventCycles away: fewer turns are
+          * passed) */
+         check(v_idle && v_idle < base_idle
+               / ((p->flags & PATCH_MANAGER_STOCK_TIME) ? 2 : 8),
+               "a write to the idle port passes the time to the next event");
+         ram = (uint8_t *)c.get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+         if (!ram)
+         {
+            printf("FAIL: the core gives no memory\n");
+            return 1;
+         }
+         for (i = 0; i < p->num_writes; i++)
+            wr32(ram, p->writes[i].address, p->writes[i].original);
+         /* the program started */
+         set_ready(ram, &p->ready, 1);
+         c.run();
+         if (p->code_address - (0x80000000u | PATCH_MANAGER_MEM_BASE)
+               < PATCH_MANAGER_MEM_SIZE)
+            check(core_pmem(&c), "a state holds patch memory");
+         check(sites_are(ram, p, 1) && code_is(ram, p),
+               "the game's words are replaced within a frame");
+         for (i = 0; !v && p->code_words
+               && i < sizeof(tick_calls) / sizeof(tick_calls[0]); i++)
+            if (!strcmp(tick_calls[i].serial, serial)
+                  && writes_at(p, tick_calls[i].site))
+            {
+               uint32_t loops = rd32(ram, p->state_address
+                     + tick_calls[i].loop_word);
+               check(tick_call_count(&c, ram, p, &tick_calls[i]) == 1,
+                     "a call left to a tick's first loop is made on that "
+                     "loop and on no other");
+               wr32(ram, p->state_address + tick_calls[i].loop_word, loops);
+            }
+         c.run();
+         check(about(fps_now, want_fps),
+               "the frame rate is the setting's once the patch is in");
+         check(about(sound_rate(&c, 120), 44100.0),
+               "a frame's sound is a frame's at that rate");
+
+         /* off while it runs */
+         opt_value   = "disabled";
+         opt_updated = true;
+         c.run();
+         c.run();
+         check(sites_are(ram, p, 0),
+               "the game's words are back within a frame of off");
+         check(about(fps_now, base_fps), "the frame rate is the console's again");
+         check(about(sound_rate(&c, 120), 44100.0),
+               "a frame's sound is a frame's at the console's rate");
+
+         /* and on again */
+         opt_value   = val->value;
+         opt_updated = true;
+         c.run();
+         c.run();
+         check(sites_are(ram, p, 1), "on again replaces them again");
+         check(about(fps_now, want_fps), "the frame rate is the setting's again");
+         unload(&c);
+         pm_test_ram_8mb = NULL;
+      }
+   }
+
+   /* and gone for the next disc */
+   opt_value = NULL;
+   if (!load(&c, "pm_other.cue"))
+      return 1;
+   check(!saw_category && about(fps_now, base_fps),
+         "the next disc has neither the category nor the rate");
+   unload(&c);
+
+   return failures != 0;
+}
+
+/* The BIOS image's program for patch memory: pmem_test.S, which says what
+ * it leaves in RAM for the checks below */
+static const uint32_t pmem_program[] = {
+   0x3C108080u, 0x3C11A080u, 0x3C128000u, 0x3C131F80u, 0x3C0A1234u, 0x354A5678u,
+   0xAE2A1000u, 0x8E2B1000u, 0x340C0002u, 0x156A0002u, 0x00000000u, 0x340C0001u,
+   0xAE4C040Cu, 0x04110001u, 0x00000000u, 0x03E0A025u, 0x26840178u, 0x02202825u,
+   0x0FF00065u, 0x3406001Au, 0x268401E0u, 0x3C058000u, 0x34A51000u, 0x0FF00065u,
+   0x3406000Eu, 0x3C0803FFu, 0x3508FFFFu, 0xAE282000u, 0x3C080200u, 0x3508FF00u,
+   0xAE282004u, 0xAE202008u, 0x3C080010u, 0x35080010u, 0xAE28200Cu, 0x3C080F65u,
+   0x35084B21u, 0xAE6810F0u, 0x3C080400u, 0x35080002u, 0xAE681814u, 0x3C080080u,
+   0x35082000u, 0xAE6810A0u, 0xAE6010A4u, 0x3C080100u, 0x35080401u, 0xAE6810A8u,
+   0x8E6810A8u, 0x00000000u, 0x00084602u, 0x31080001u, 0x1500FFFBu, 0x00000000u,
+   0x3C080400u, 0xAE681814u, 0x3C08C000u, 0xAE681810u, 0xAE601810u, 0x3C080001u,
+   0x35080001u, 0xAE681810u, 0x8E681810u, 0x00000000u, 0x3108FFFFu, 0xAE480414u,
+   0x3C080080u, 0x3508300Cu, 0xAE6810E0u, 0x34080004u, 0xAE6810E4u, 0x3C081100u,
+   0x35080002u, 0xAE6810E8u, 0x8E6810E8u, 0x00000000u, 0x00084602u, 0x31080001u,
+   0x1500FFFBu, 0x00000000u, 0x8E28300Cu, 0x00000000u, 0xAE48041Cu, 0x8E6810F4u,
+   0x00000000u, 0xAE480418u, 0x8E4C040Cu, 0x34080001u, 0x11880006u, 0x00000000u,
+   0x8E480400u, 0x00000000u, 0x25080001u, 0x1000FFFCu, 0xAE480400u, 0x34080001u,
+   0xAE480420u, 0x3C088000u, 0x35081000u, 0x01000008u, 0x00000000u, 0x8C880000u,
+   0x24840004u, 0x24C6FFFFu, 0xACA80000u, 0x14C0FFFBu, 0x24A50004u, 0x03E00008u,
+   0x00000000u, 0x3C048080u, 0x8C820100u, 0x00000000u, 0x24420001u, 0xAC820100u,
+   0x3C058000u, 0xA0820104u, 0xA4820106u, 0x24860110u, 0xACC2FFF8u, 0x90880104u,
+   0x94890106u, 0x8CCAFFF8u, 0x304B00FFu, 0x010B4026u, 0x304BFFFFu, 0x012B4826u,
+   0x01425026u, 0x01094025u, 0x010A4025u, 0x8CA90424u, 0x00000000u, 0x01094025u,
+   0xACA80424u, 0x03E00008u, 0xACA20408u, 0x0C200000u, 0x00000000u, 0x8E080100u,
+   0x340903E8u, 0x1509FFFBu, 0x00000000u, 0x3C0A2442u, 0x354A0100u, 0xAE2A000Cu,
+   0xAE4A0410u, 0x0220F809u, 0x00000000u, 0x1000FFFDu, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u
+};
+
+/* a BIOS image of the program in words, then zeros to 512 KiB */
+static int write_bios_as(const char *name, const uint32_t *words, unsigned n)
+{
+   static uint8_t rom[4096];
+   unsigned i;
+   FILE *f = fopen(name, "wb");
+   if (!f)
+      return 0;
+   memset(rom, 0, sizeof(rom));
+   for (i = 0; i < n && 4 * i < sizeof(rom); i++)
+      wr32(rom, 4 * i, words[i]);
+   fwrite(rom, 1, sizeof(rom), f);
+   memset(rom, 0, sizeof(rom));
+   for (i = 1; i < 128; i++)
+      fwrite(rom, 1, sizeof(rom), f);
+   fclose(f);
+   return 1;
+}
+
+static int write_bios(const uint32_t *words, unsigned n)
+{
+   return write_bios_as("scph5501.bin", words, n);
+}
+
+/* The count the routine in patch memory keeps, as it copies it to RAM */
+static uint32_t pmem_count(const uint8_t *ram)
+{
+   return rd32(ram, 0x408);
+}
+
+/* Frames run, with the count after them */
+static uint32_t pmem_run(struct core *c, const uint8_t *ram, unsigned frames)
+{
+   while (frames--)
+      c->run();
+   return pmem_count(ram);
+}
+
+/* Patch memory, with the dynarec option at dynarec ("disabled" for the
+ * interpreter): not there with a disc without patches, where the bus is
+ * as it was; there with one, where code in RAM calls code in it with a
+ * single jal and comes back, code there reads and writes it, the program
+ * changing that code is seen, a GPU linked list there is drawn and the
+ * ordering-table DMA writes there, and a savestate keeps it, also loaded
+ * into the core started again */
+static int pmem_test(const char *core_path, const char *serial,
+      const char *dynarec)
+{
+   const patch_manager_game_t *game = patch_manager_find(serial);
+   core_handle_t h                  = CORE_OPEN(core_path);
+   struct core c;
+   char boot[64];
+   const uint8_t *ram;
+   uint8_t *st = NULL;
+   size_t size = 0;
+   uint32_t c1, c2;
+   size_t size0;
+   unsigned i;
+
+   if (!game)
+   {
+      printf("FAIL: no patches for %s\n", serial);
+      return 1;
+   }
+   if (!h || !core_syms(h, &c))
+   {
+      printf("FAIL: cannot open %s\n", core_path);
+      return 1;
+   }
+   sprintf(boot, "cdrom:%.8s.%.2s;1", serial, serial + 8);
+   write_bios(pmem_program, sizeof(pmem_program) / sizeof(pmem_program[0]));
+   if (!write_disc("pm_patched", boot)
+         || !write_disc("pm_other", "cdrom:XXXX-000.00;1"))
+   {
+      printf("FAIL: cannot write the BIOS image and discs\n");
+      return 1;
+   }
+#ifdef HAVE_HW
+   extra_key   = "beetle_psx_hw_cpu_dynarec";
+#else
+   extra_key   = "beetle_psx_cpu_dynarec";
+#endif
+   extra_value = dynarec;
+   /* the patches stay off: they write the game's words, not this */
+   opt_key     = game->patches[0].key;
+   opt_value   = NULL;
+
+   if (!load(&c, "pm_other.cue"))
+      return 1;
+   ram = (const uint8_t *)c.get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   if (!ram)
+   {
+      printf("FAIL: the core gives no memory\n");
+      return 1;
+   }
+   for (i = 0; i < 30; i++)
+      c.run();
+   check(rd32(ram, 0x40c) == 2,
+         "without patches a word written at 0xa0801000 does not read back");
+   check((rd32(ram, 0x418) & 0x8000) != 0,
+         "without patches DMA from 0x00802000 is a bus error");
+   check(rd32(ram, 0x414) != 0x03E0,
+         "without patches no linked list is drawn from there");
+   check(rd32(ram, 0x400) > 1000 && !rd32(ram, 0x420),
+         "without patches the program goes on without calling there");
+   unload(&c);
+
+   variable_size = 1;
+   if (!load(&c, "pm_patched.cue"))
+      return 1;
+   ram   = (const uint8_t *)c.get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   size0 = c.serialize_size();
+   for (i = 0; i < 600 && !rd32(ram, 0x410); i++)
+      c.run();
+   check(rd32(ram, 0x40c) == 1,
+         "with patches a word written to patch memory reads back");
+   check(rd32(ram, 0x420) == 1 && rd32(ram, 0x410) == 0x24420100u,
+         "code in RAM calls code in patch memory with a jal, and returns");
+   check(rd32(ram, 0x414) == 0x03E0,
+         "a GPU linked list in patch memory is drawn");
+   check(rd32(ram, 0x41c) == 0x00803008u,
+         "the ordering-table DMA writes patch memory");
+   check(!(rd32(ram, 0x418) & 0x8000), "and neither DMA is a bus error");
+   c1 = pmem_run(&c, ram, 3);
+   c2 = pmem_run(&c, ram, 3);
+   check(c1 > 1000 + 0x100 * 4 && (c1 - 1000) % 0x100 == 0 && c2 > c1
+         && (c2 - c1) % 0x100 == 0,
+         "the routine changed by the program in patch memory runs changed");
+   check(rd32(ram, 0x424) == 0,
+         "bytes, halfwords and words written there read back");
+
+   size = c.serialize_size();
+   check(size && size == size0,
+         "a frontend taking variable-size states is given one size, the"
+         " most patch memory can take, before and after it is used");
+   st   = (uint8_t *)malloc(size ? size : 1);
+   check(st && c.serialize(st, size), "a state is saved");
+   c1 = pmem_count(ram);
+   c2 = pmem_run(&c, ram, 5);
+   check(st && c.unserialize(st, size) && pmem_count(ram) == c1,
+         "the state loads");
+   check(pmem_run(&c, ram, 5) == c2,
+         "and runs on as it did from it: patch memory is in the state");
+   unload(&c);
+   if (!load(&c, "pm_patched.cue"))
+      return 1;
+   ram = (const uint8_t *)c.get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   c.run();
+   check(st && c.unserialize(st, size) && pmem_count(ram) == c1,
+         "the state loads into the core started again");
+   check(pmem_run(&c, ram, 5) == c2,
+         "and runs on as it did: the code in patch memory with it");
+   unload(&c);
+   variable_size = 0;
+   free(st);
+
+   /* and gone for the next disc */
+   if (!load(&c, "pm_other.cue"))
+      return 1;
+   ram = (const uint8_t *)c.get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   for (i = 0; i < 30; i++)
+      c.run();
+   check(rd32(ram, 0x40c) == 2 && (rd32(ram, 0x418) & 0x8000),
+         "the next disc without patches has no patch memory");
+   unload(&c);
+   return failures != 0;
+}
+
+/* The BIOS image's program for a load of the game's own in the patch
+ * memory window: stray_test.S, which says what it leaves in RAM */
+static const uint32_t stray_program[] = {
+   0x3C131F80u, 0x3C128000u, 0x3C110080u, 0xAE601124u, 0x8E681120u, 0x00000000u,
+   0x92297568u, 0x00000000u, 0x8E6A1120u, 0x00000000u, 0x01485023u, 0x314AFFFFu,
+   0xAE4A0400u, 0xAE490404u, 0x340B0001u, 0xAE4B0408u, 0x1000FFFFu, 0x00000000u
+};
+
+/* The program's load, on a disc of serial or one without patches */
+static int stray_run(struct core *c, const char *cue, uint32_t *clocks,
+      uint32_t *byte)
+{
+   const uint8_t *ram;
+   unsigned i;
+
+   if (!load(c, cue))
+      return 0;
+   ram = (const uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   for (i = 0; ram && i < 10 && rd32(ram, 0x408) != 1; i++)
+      c->run();
+   if (!ram || rd32(ram, 0x408) != 1)
+   {
+      unload(c);
+      return 0;
+   }
+   *clocks = rd32(ram, 0x400);
+   *byte   = rd32(ram, 0x404);
+   unload(c);
+   return 1;
+}
+
+/* A load of the game's own in the patch memory window (FF7's kernel makes
+ * one at 0x00807568) with the dynarec option at dynarec: with a disc that
+ * has patches, its patches off, it takes the time it takes with a disc
+ * without them, where nothing answers, and reads what a patch left there:
+ * nothing, here */
+static int stray_test(const char *core_path, const char *serial,
+      const char *dynarec)
+{
+   const patch_manager_game_t *game = patch_manager_find(serial);
+   core_handle_t h                  = CORE_OPEN(core_path);
+   struct core c;
+   char boot[64];
+   uint32_t clocks0 = 0, byte0 = 0, clocks1 = 0, byte1 = 0;
+
+   if (!game)
+   {
+      printf("FAIL: no patches for %s\n", serial);
+      return 1;
+   }
+   if (!h || !core_syms(h, &c))
+   {
+      printf("FAIL: cannot open %s\n", core_path);
+      return 1;
+   }
+   sprintf(boot, "cdrom:%.8s.%.2s;1", serial, serial + 8);
+   write_bios(stray_program, sizeof(stray_program) / sizeof(stray_program[0]));
+   if (!write_disc("pm_patched", boot)
+         || !write_disc("pm_other", "cdrom:XXXX-000.00;1"))
+   {
+      printf("FAIL: cannot write the BIOS image and discs\n");
+      return 1;
+   }
+#ifdef HAVE_HW
+   extra_key   = "beetle_psx_hw_cpu_dynarec";
+#else
+   extra_key   = "beetle_psx_cpu_dynarec";
+#endif
+   extra_value = dynarec;
+   opt_key     = game->patches[0].key;
+   opt_value   = NULL;
+   check(stray_run(&c, "pm_other.cue", &clocks0, &byte0),
+         "without patches the program loads there");
+   check(stray_run(&c, "pm_patched.cue", &clocks1, &byte1),
+         "with patches the program loads there");
+   if (clocks1 != clocks0)
+      printf("  clocks over the load: %u with patches, %u without\n",
+            (unsigned)clocks1, (unsigned)clocks0);
+   check(clocks1 == clocks0,
+         "the game's load there takes the time it takes without patches");
+   check(byte0 == 0 && byte1 == 0, "and reads 0, as without patches");
+   return failures != 0;
+}
+
+/* The BIOS image's program for polling loops: wait_test.S, which says
+ * what the test puts after it and what it leaves in RAM */
+static const uint32_t wait_program[] = {
+   0x0BF00075u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x3C1A1F80u, 0x8F5B1070u, 0x00000000u, 0x337B0001u, 0x13600008u, 0xAF401070u,
+   0x3C1BBFC0u, 0x8F7B0808u, 0x00000000u, 0x8F7A0000u, 0x00000000u, 0x275A0001u,
+   0xAF7A0000u, 0x8C1A0404u, 0x00000000u, 0x275A0001u, 0xAC1A0404u, 0x401A7000u,
+   0x00000000u, 0x03400008u, 0x42000010u, 0x3C131F80u, 0x3C14BFC0u, 0x3C080001u,
+   0x3508E988u, 0x3C09FFFEu, 0xAD280130u, 0x8E900800u, 0x8E8A0804u, 0x26880810u,
+   0x02004825u, 0x8D0B0000u, 0x25080004u, 0x254AFFFFu, 0xAD2B0000u, 0x1540FFFBu,
+   0x25290004u, 0x04110001u, 0x00000000u, 0x27EC0098u, 0x0FF000C5u, 0x340D0000u,
+   0x8E89080Cu, 0x04110001u, 0x00000000u, 0x27EC0088u, 0x0FF000C5u, 0x340D0000u,
+   0xAE601104u, 0x34080100u, 0xAE681114u, 0x340803E8u, 0xAE681128u, 0x34080258u,
+   0xAE681124u, 0xAE601070u, 0xAE601074u, 0x3C080040u, 0x35080401u, 0x40886000u,
+   0x00000000u, 0x3C158000u, 0x36B51000u, 0x26960A00u, 0x8E970808u, 0x8EC80000u,
+   0x8EC90004u, 0x1100001Du, 0x26D60008u, 0xAE691074u, 0x3C1D801Fu, 0x37BDF000u,
+   0xAFA80010u, 0x8EE40000u, 0x2403FFFFu, 0x02000008u, 0x24840001u, 0x10000002u,
+   0x34080000u, 0x34080001u, 0xAEA80000u, 0x96681100u, 0x96691110u, 0x966A1120u,
+   0xAEA80004u, 0xAEA90008u, 0xAEAA000Cu, 0x8FA80010u, 0x8EE90000u, 0xAEA80010u,
+   0xAEA90014u, 0xAEA20018u, 0x8C080404u, 0x00000000u, 0xAEA8001Cu, 0x1000FFE1u,
+   0x26B50020u, 0x34080001u, 0xAC080400u, 0x1000FFFFu, 0x00000000u, 0x000C7402u,
+   0x3C0F3C18u, 0x01EE7825u, 0xAD2F0000u, 0x318EFFFFu, 0x3C0F3718u, 0x01EE7825u,
+   0xAD2F0004u, 0x3C0F0300u, 0x35EF0008u, 0xAD2F0008u, 0x03E00008u, 0xAD20000Cu,
+   0x00000000u, 0x00000000u
+};
+
+#define WAIT_TABLE   0x800u
+#define WAIT_WAITS   0xA00u
+#define WAIT_DONE    0x400u
+#define WAIT_LOG     0x1000u
+
+/* The waits made: the turns the loop is given, and the interrupts let
+ * through (1 the vertical blank, 0x40 the timer). A count of vertical
+ * blanks comes within a frame; 0x8000 turns are the library's own */
+static const uint32_t wait_waits[][2] = {
+   {0x8000, 0x41}, {0x8000, 0x01}, {37, 0x00}, {3, 0x00}, {2, 0x00},
+   {1, 0x00}, {1000, 0x41}, {5000, 0x40}, {20000, 0x01}, {17639, 0x41},
+   {0x8000, 0x41}, {300, 0x41}, {4, 0x41}, {0x8000, 0x01}, {9, 0x40},
+   {70000, 0x40}, {0x8000, 0x41}
+};
+#define WAIT_COUNT (sizeof(wait_waits) / sizeof(wait_waits[0]))
+
+struct wait_result
+{
+   uint8_t *ram;
+   uint8_t *state;
+   size_t state_size;
+   unsigned long passed;
+   int done;
+};
+
+/* The program run to its end with the patch on or off */
+static int wait_run(struct core *c, const char *value,
+      struct wait_result *r)
+{
+   const uint8_t *ram;
+   unsigned i;
+
+   memset(r, 0, sizeof(*r));
+   opt_value    = value;
+   turns_passed = 0;
+   if (!load(c, "pm_patched.cue"))
+      return 0;
+   ram = (const uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   if (!ram)
+   {
+      printf("FAIL: the core gives no memory\n");
+      return 0;
+   }
+   for (i = 0; i < 600 && rd32(ram, WAIT_DONE) != 1; i++)
+      c->run();
+   r->done = rd32(ram, WAIT_DONE) == 1;
+   c->run();
+   c->run();
+   r->ram        = (uint8_t *)malloc(RAM_SIZE);
+   r->state_size = c->serialize_size();
+   r->state      = (uint8_t *)malloc(r->state_size ? r->state_size : 1);
+   /* (the core writes what a state takes, not all of the size it asks) */
+   if (r->state)
+      memset(r->state, 0, r->state_size ? r->state_size : 1);
+   if (!r->ram || !r->state || !c->serialize(r->state, r->state_size))
+   {
+      printf("FAIL: no state\n");
+      return 0;
+   }
+   memcpy(r->ram, ram, RAM_SIZE);
+   unload(c);
+   r->passed = turns_passed;
+   return 1;
+}
+
+static int wait_test(const char *core_path, const char *serial,
+      const char *dynarec)
+{
+   const patch_manager_game_t *game = patch_manager_find(serial);
+   const patch_manager_loop_t *loop = NULL;
+   const patch_manager_patch_t *patch = NULL;
+   core_handle_t h                  = CORE_OPEN(core_path);
+   static uint32_t image[1024];
+   struct wait_result on, off;
+   struct core c;
+   char boot[64];
+   uint32_t count_at = 0, gives_up = 0;
+   unsigned n, j, i, ends = 0, giveups = 0;
+
+   if (!game)
+   {
+      printf("FAIL: no patches for %s\n", serial);
+      return 1;
+   }
+   if (!h || !core_syms(h, &c))
+   {
+      printf("FAIL: cannot open %s\n", core_path);
+      return 1;
+   }
+   /* The game's wait for a count of vertical blanks, in the set of a
+    * patch that writes nothing: it takes its turns left from 16(sp),
+    * counts them down there, and reads the count it waits for */
+   for (n = 0; n < game->num_patches && !loop; n++)
+      for (j = 0; !game->patches[n].num_writes
+            && j < game->patches[n].num_shared && !loop; j++)
+         for (i = 0; i < game->patches[n].shared[j]->num_loops; i++)
+         {
+            const patch_manager_loop_t *l = &game->patches[n].shared[j]->loops[i];
+            if (l->num_words > 4 && l->words[0] == 0x8FA20010u
+                  && l->words[2] == 0x2442FFFFu && l->words[3] == 0xAFA20010u)
+            {
+               loop  = l;
+               patch = &game->patches[n];
+               break;
+            }
+         }
+   if (!loop)
+   {
+      printf("wait %s: no such loop listed, nothing to test\n", serial);
+      return 0;
+   }
+   /* its count: lui v0, hi; lw v0, lo(v0). Its give-up: the first jal */
+   for (i = 0; i + 1 < loop->num_words; i++)
+   {
+      if (!count_at && (loop->words[i] >> 16) == 0x3C02u
+            && (loop->words[i + 1] >> 16) == 0x8C42u)
+         count_at = (loop->words[i] << 16)
+            + (uint32_t)(int32_t)(int16_t)(loop->words[i + 1] & 0xFFFFu);
+      if (!gives_up && (loop->words[i] >> 26) == 3)
+         gives_up = 0x80000000u | ((loop->words[i] & 0x03FFFFFFu) << 2);
+   }
+   check(count_at && gives_up && loop->num_words <= (WAIT_WAITS - WAIT_TABLE
+            - 16) / 4, "the loop reads a count and has a give-up");
+
+   memset(image, 0, sizeof(image));
+   memcpy(image, wait_program, sizeof(wait_program));
+   image[WAIT_TABLE / 4 + 0] = loop->head;
+   image[WAIT_TABLE / 4 + 1] = loop->num_words;
+   image[WAIT_TABLE / 4 + 2] = count_at;
+   image[WAIT_TABLE / 4 + 3] = gives_up;
+   for (i = 0; i < loop->num_words; i++)
+      image[WAIT_TABLE / 4 + 4 + i] = loop->words[i];
+   for (i = 0; i < WAIT_COUNT; i++)
+   {
+      image[WAIT_WAITS / 4 + 2 * i]     = wait_waits[i][0];
+      image[WAIT_WAITS / 4 + 2 * i + 1] = wait_waits[i][1];
+   }
+   sprintf(boot, "cdrom:%.8s.%.2s;1", serial, serial + 8);
+   if (!write_bios(image, sizeof(image) / sizeof(image[0]))
+         || !write_disc("pm_patched", boot))
+   {
+      printf("FAIL: cannot write the BIOS image and disc\n");
+      return 1;
+   }
+#ifdef HAVE_HW
+   extra_key   = "beetle_psx_hw_cpu_dynarec";
+#else
+   extra_key   = "beetle_psx_cpu_dynarec";
+#endif
+   extra_value = dynarec;
+   opt_key     = patch->key;
+
+   if (!wait_run(&c, NULL, &off) || !wait_run(&c, patch->values[0].value, &on))
+      return 1;
+   check(off.done && on.done, "the program makes every wait");
+   for (i = 0; i < WAIT_COUNT; i++)
+   {
+      const uint32_t *w = wait_waits[i];
+      uint32_t a        = WAIT_LOG + 32 * i;
+
+      if (rd32(off.ram, a) == 1)
+      {
+         giveups++;
+         check(rd32(off.ram, a + 16) == 0xFFFFFFFFu,
+               "a wait given up has used its turns");
+      }
+      else
+      {
+         ends++;
+         check(rd32(off.ram, a + 16) < w[0],
+               "a wait ended by the count has turns left");
+      }
+      for (j = 0; j < 32; j += 4)
+         if (rd32(off.ram, a + j) != rd32(on.ram, a + j))
+         {
+            printf("wait %u (%lu turns, interrupts %lx), word %u: %08lx"
+                  " with every turn run, %08lx with turns passed\n", i,
+                  (unsigned long)w[0], (unsigned long)w[1], j / 4,
+                  (unsigned long)rd32(off.ram, a + j),
+                  (unsigned long)rd32(on.ram, a + j));
+            check(0, "a wait ends at the same time, with the same turns"
+                  " left, count and interrupts, with turns passed");
+         }
+   }
+   check(ends >= 4 && giveups >= 4,
+         "waits end both ways: by the count and by the give-up");
+   check(!memcmp(off.ram, on.ram, RAM_SIZE),
+         "the console's memory is the same with turns passed");
+   check(off.state_size == on.state_size
+         && !memcmp(off.state, on.state, on.state_size),
+         "and so is all of its state: the savestate, byte for byte");
+   check(!off.passed, "no turn is passed with the patch off");
+   if (!strcmp(dynarec, "disabled"))
+      check(on.passed > 1000,
+            "the interpreter passes turns with the patch on");
+   else
+      check(!on.passed, "the dynarec runs every turn");
+   printf("wait %s %s: %u waits ended by the count, %u given up, %lu turns"
+         " passed\n", serial, dynarec, ends, giveups, on.passed);
+   free(off.ram);
+   free(off.state);
+   free(on.ram);
+   free(on.state);
+   return failures != 0;
+}
+
+/* The patch's code takes none of the console's time: the BIOS image's
+ * program (tools/patch_manager/free_test.S) waits for the word at 0x400,
+ * puts "jr $ra; nop" in the last two words of the patch's code, and times
+ * with root counter 2 at the system clock 32 calls of it (at 0x500) and 32
+ * of the same instructions with each call made to the instruction after it
+ * instead (at 0x504), then sets the word at 0x408. With the patch in, the
+ * two are the same but for the counter's step: the calls go into the
+ * patch's code. Under the patch's CPU floor the counter steps once in
+ * several of the CPU's clocks, so the two may differ by that one step; a
+ * routine that took time would differ by 32 calls' worth. (Jumps through
+ * registers before each, and calls in both, so the recompiler's blocks
+ * begin and end at the same instructions in both.) */
+static void free_program(uint32_t *w, uint32_t routine)
+{
+   static const uint32_t body[] = {
+      0x3C1D801Fu, 0x3C081F80u, 0x35081120u, 0x3C0B8000u, 0x8D6A0400u, 0x00000000u,
+      0x1140FFFDu, 0x00000000u, 0x3C090000u, 0x35290000u, 0x3C0A03E0u, 0x354A0008u,
+      0xAD2A0000u, 0xAD200004u, 0xAD000004u, 0x3C0DBFC0u, 0x25AD0054u, 0x3C18BFC0u,
+      0x271800A0u, 0x01A00008u, 0x00000000u, 0x34120020u, 0x8D100000u, 0x0120F809u,
+      0x00000000u, 0x2652FFFFu, 0x1640FFFCu, 0x00000000u, 0x8D110000u, 0x00000000u,
+      0x02308823u, 0xAD710500u, 0x3C0DBFC0u, 0x25AD0090u, 0x01A00008u, 0x00000000u,
+      0x34120020u, 0x8D100000u, 0x0300F809u, 0x00000000u, 0x2652FFFFu, 0x1640FFFCu,
+      0x00000000u, 0x8D110000u, 0x00000000u, 0x02308823u, 0xAD710504u, 0x340A0001u,
+      0xAD6A0408u, 0x1000FFFFu, 0x00000000u
+   };
+   unsigned i;
+   for (i = 0; i < sizeof(body) / sizeof(body[0]); i++)
+      w[i] = body[i];
+   w[8] |= routine >> 16;
+   w[9] |= routine & 0xFFFFu;
+}
+
+#define FREE_WORDS 51
+
+static int free_run(struct core *c, const patch_manager_patch_t *p,
+      int on, uint32_t *with, uint32_t *without)
+{
+   uint8_t *ram;
+   unsigned i;
+
+   opt_value = on ? p->values[0].value : NULL;
+   if (!load(c, "pm_patched.cue"))
+      return 0;
+   ram = (uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   if (!ram)
+      return 0;
+   if (on)
+      plant(ram, p);
+   c->run();
+   c->run();
+   wr32(ram, 0x400, 1);
+   for (i = 0; i < 10 && !rd32(ram, 0x408); i++)
+      c->run();
+   *with    = rd32(ram, 0x500) & 0xFFFFu;
+   *without = rd32(ram, 0x504) & 0xFFFFu;
+   i        = rd32(ram, 0x408) == 1;
+   unload(c);
+   return (int)i;
+}
+
+static void free_test(struct core *c, const patch_manager_game_t *game)
+{
+   const patch_manager_patch_t *p = &game->patches[0];
+   uint32_t program[FREE_WORDS];
+   uint32_t with, without;
+
+   if (!p->code_words)
+      return;
+   free_program(program, p->code_address + 4 * p->code_words - 8);
+   write_bios(program, FREE_WORDS);
+   check(free_run(c, p, 1, &with, &without)
+         && (with == without || (p->values[0].cpu_percent > 100
+               && (with == without + 1 || with + 1 == without))),
+         "a call into the patch's code takes none of the console's time");
+   if (getenv("PM_VERBOSE"))
+      printf("  free call: %u with, %u without\n", (unsigned)with,
+            (unsigned)without);
+   check(free_run(c, p, 0, &with, &without) && with > without,
+         "the same call with the patch off takes its time");
+   write_bios(idle_loop, sizeof(idle_loop) / sizeof(idle_loop[0]));
+}
+
+
+/* Loads in the delay slots that lead into and out of the patch's code take
+ * none of the console's time and leave none of its pipeline's: the BIOS
+ * image's program (tools/patch_manager/free_load_test.S) times calls of a
+ * routine of the patch's code that returns with a load in its jump's delay
+ * slot, and calls with a load in the call's delay slot, each against the
+ * same instructions with the call made to the instruction after it */
+static void free_load_program(uint32_t *w, uint32_t routines)
+{
+   static const uint32_t body[] = {
+      0x3C1D801Fu, 0x3C081F80u, 0x35081120u, 0x3C0B8000u, 0x8D6A0400u, 0x00000000u,
+      0x1140FFFDu, 0x00000000u, 0x3C090000u, 0x35290000u, 0x3C0A03E0u, 0x354A0008u,
+      0xAD2A0000u, 0x3C0C8D61u, 0x358C0400u, 0xAD2C0004u, 0xAD2A0008u, 0xAD20000Cu,
+      0x252F0008u, 0xAD000004u, 0x3C0DBFC0u, 0x25AD0060u, 0x01A00008u, 0x00000000u,
+      0x34120400u, 0x00009825u, 0x8D100000u, 0x0120F809u, 0x00000000u, 0x02619821u,
+      0x2652FFFFu, 0x1640FFFBu, 0x00000000u, 0x8D110000u, 0x00000000u, 0x02308823u,
+      0xAD710500u, 0xAD730510u, 0x3C0DBFC0u, 0x25AD00B0u, 0x3C18BFC0u, 0x271800C4u,
+      0x01A00008u, 0x00000000u, 0x34120400u, 0x00009825u, 0x8D100000u, 0x0300F809u,
+      0x34010001u, 0x02619821u, 0x2652FFFFu, 0x1640FFFBu, 0x00000000u, 0x8D110000u,
+      0x00000000u, 0x02308823u, 0xAD710504u, 0xAD730514u, 0x3C0DBFC0u, 0x25AD00F8u,
+      0x01A00008u, 0x00000000u, 0x34120400u, 0x8D100000u, 0x01E0F809u, 0x8D610400u,
+      0x2652FFFFu, 0x1640FFFCu, 0x00000000u, 0x8D110000u, 0x00000000u, 0x02308823u,
+      0xAD710508u, 0x3C0DBFC0u, 0x25AD013Cu, 0x3C18BFC0u, 0x2718014Cu, 0x01A00008u,
+      0x00000000u, 0x34120400u, 0x8D100000u, 0x0300F809u, 0x8D610400u, 0x2652FFFFu,
+      0x1640FFFCu, 0x00000000u, 0x8D110000u, 0x00000000u, 0x02308823u, 0xAD71050Cu,
+      0x340A0001u, 0xAD6A0408u, 0x1000FFFFu, 0x00000000u, 0x00000000u, 0x00000000u
+   };
+   unsigned i;
+   for (i = 0; i < sizeof(body) / sizeof(body[0]); i++)
+      w[i] = body[i];
+   w[8] |= routines >> 16;
+   w[9] |= routines & 0xFFFFu;
+}
+
+#define FREE_LOAD_WORDS 96
+
+static int free_load_run(struct core *c, const patch_manager_patch_t *p,
+      uint32_t *t)
+{
+   uint8_t *ram;
+   unsigned i;
+
+   opt_value = p->values[0].value;
+   if (!load(c, "pm_patched.cue"))
+      return 0;
+   ram = (uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   if (!ram)
+      return 0;
+   plant(ram, p);
+   c->run();
+   c->run();
+   wr32(ram, 0x400, 1);
+   for (i = 0; i < 10 && !rd32(ram, 0x408); i++)
+      c->run();
+   for (i = 0; i < 4; i++)
+      t[i] = rd32(ram, 0x500 + 4 * i) & 0xFFFFu;
+   t[4] = rd32(ram, 0x510);
+   t[5] = rd32(ram, 0x514);
+   i = rd32(ram, 0x408) == 1;
+   unload(c);
+   return (int)i;
+}
+
+static void free_load_test(struct core *c, const patch_manager_game_t *game)
+{
+   const patch_manager_patch_t *p = &game->patches[0];
+   uint32_t program[FREE_LOAD_WORDS], t[6];
+   int ok;
+
+   if (!p->code_words)
+      return;
+   free_load_program(program, p->code_address + 4 * p->code_words - 16);
+   write_bios(program, FREE_LOAD_WORDS);
+   ok = free_load_run(c, p, t);
+   if (getenv("PM_VERBOSE"))
+      printf("  free loads: leaving %u with, %u without (sums %u, %u);"
+            " entering %u with, %u without\n", (unsigned)t[0], (unsigned)t[1],
+            (unsigned)t[4], (unsigned)t[5], (unsigned)t[2], (unsigned)t[3]);
+   /* (under the patch's CPU floor the counter steps once in several of
+    * the CPU's clocks: the two may differ by that one step, as in
+    * free_test) */
+   check(ok && (t[0] == t[1] || (p->values[0].cpu_percent > 100
+               && (t[0] == t[1] + 1 || t[0] + 1 == t[1]))),
+         "a load in the delay slot leaving the patch's code takes no time");
+   check(ok && t[4] == 1024 && t[5] == 1024,
+         "and is done when the game goes on");
+   check(ok && (t[2] == t[3] || (p->values[0].cpu_percent > 100
+               && (t[2] == t[3] + 1 || t[2] + 1 == t[3]))),
+         "one in the delay slot entering it takes its own");
+   write_bios(idle_loop, sizeof(idle_loop) / sizeof(idle_loop[0]));
+}
+
+
+/* Free GPU and DMA work (gpu.c "Free GPU work", dma.c "Free DMA"): the
+ * BIOS image's program (tools/patch_manager/gpu_free_test.S) times with
+ * root counter 2 the game's own linked-list DMA of a 320x240 fill, while
+ * which a routine is called: in the patch's code (a free range) or in a
+ * free section (PATCH_MANAGER_FREE_PORT). The routine is empty, or it
+ * draws through GP0, sends a packet by linked-list DMA, clears an
+ * ordering table by DMA, waits for the GPU as DrawSync does and
+ * acknowledges the DMA interrupts. The game's times to its DMA's end, to
+ * the GPU's idle and to the next vertical blank, and DICR and I_STAT, are
+ * the same either way; what the routine draws is there */
+static const uint32_t gpu_free_program[] = {
+   0x3C081F80u, 0x3C0A8000u, 0x3C1D801Fu, 0x3C020800u, 0x34420800u, 0xAD0210F0u,
+   0x3C020084u, 0xAD0210F4u, 0x3C020400u, 0x34420002u, 0xAD021814u, 0xAD001124u,
+   0x8D420400u, 0x00000000u, 0x1040FFFDu, 0x00000000u, 0x8D420408u, 0x8D49040Cu,
+   0x00021200u, 0x3C0BBFC0u, 0x256B018Cu, 0x01625821u, 0x340C0040u, 0x01206825u,
+   0x8D620000u, 0x256B0004u, 0xADA20000u, 0x258CFFFFu, 0x1580FFFBu, 0x25AD0004u,
+   0x8D4E0404u, 0xAD001070u, 0x8D101120u, 0x34020600u, 0xAD0210A0u, 0xAD0010A4u,
+   0x3C020100u, 0x34420401u, 0xAD0210A8u, 0xAD0E2068u, 0x0120F809u, 0x00000000u,
+   0xAD002068u, 0x8D0210A8u, 0x00000000u, 0x00021602u, 0x30420001u, 0x1440FFFBu,
+   0x00000000u, 0x8D111120u, 0x8D021814u, 0x00000000u, 0x00021682u, 0x30420001u,
+   0x1040FFFBu, 0x00000000u, 0x8D121120u, 0x8D0210F4u, 0x00000000u, 0xAD420508u,
+   0x8D021070u, 0x00000000u, 0xAD42050Cu, 0x8D021070u, 0x00000000u, 0x30420001u,
+   0x1040FFFCu, 0x00000000u, 0x8D131120u, 0x02308823u, 0xAD510500u, 0x02509023u,
+   0xAD520504u, 0x02709823u, 0xAD530510u, 0x00002025u, 0x0FF00059u, 0x34050514u,
+   0x3C040100u, 0x0FF00059u, 0x34050518u, 0x3C040100u, 0x34840040u, 0x0FF00059u,
+   0x3405051Cu, 0x34020001u, 0xAD420418u, 0x1000FFFFu, 0x00000000u, 0x3C02C000u,
+   0xAD021810u, 0xAD041810u, 0x3C020001u, 0x34420001u, 0xAD021810u, 0x8D021810u,
+   0x00AA2825u, 0x03E00008u, 0xACA20000u, 0x03E00008u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x3C041F80u, 0x3C020200u, 0x344200F8u, 0xAC821810u, 0x3C020100u,
+   0xAC821810u, 0x3C020010u, 0x34420040u, 0xAC821810u, 0x34020680u, 0xAC8210A0u,
+   0xAC8010A4u, 0x3C020100u, 0x34420401u, 0xAC8210A8u, 0x8C8210A8u, 0x00000000u,
+   0x00021602u, 0x30420001u, 0x10400003u, 0x00000000u, 0x1000FFF9u, 0xAC802060u,
+   0x3402073Cu, 0xAC8210E0u, 0x34020010u, 0xAC8210E4u, 0x3C021100u, 0x34420002u,
+   0xAC8210E8u, 0x8C8210E8u, 0x00000000u, 0x00021602u, 0x30420001u, 0x10400003u,
+   0x00000000u, 0x1000FFF9u, 0xAC802060u, 0x8C821814u, 0x00000000u, 0x00021682u,
+   0x30420001u, 0x14400003u, 0x00000000u, 0x1000FFF9u, 0xAC802060u, 0x3C027F00u,
+   0xAC8210F4u, 0x03E00008u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u
+};
+
+#define GPU_FREE_ROUTINE_WORDS 64
+#define GPU_FREE_RESULTS 8
+
+static int gpu_free_run(struct core *c, const patch_manager_patch_t *p,
+      int on, int section, int work, uint32_t *res)
+{
+   uint8_t *ram;
+   unsigned i;
+
+   opt_value = on ? p->values[0].value : NULL;
+   if (!load(c, "pm_patched.cue"))
+      return 0;
+   ram = (uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   if (!ram)
+      return 0;
+   if (on)
+      plant(ram, p);
+   c->run();
+   c->run();
+   /* the game's packet: green over 320x240 at (0,0); the routine's:
+    * blue over 64x16 at (64,256) */
+   wr32(ram, 0x600, 0x03FFFFFFu);
+   wr32(ram, 0x604, 0x0200FF00u);
+   wr32(ram, 0x608, 0x00000000u);
+   wr32(ram, 0x60C, 0x00F00140u);
+   wr32(ram, 0x680, 0x03FFFFFFu);
+   wr32(ram, 0x684, 0x02FF0000u);
+   wr32(ram, 0x688, 0x01000040u);
+   wr32(ram, 0x68C, 0x00100040u);
+   wr32(ram, 0x404, (uint32_t)section);
+   wr32(ram, 0x408, (uint32_t)work);
+   wr32(ram, 0x40C, section ? 0x80000800u
+         : p->code_address + 4 * (p->code_words - GPU_FREE_ROUTINE_WORDS));
+   wr32(ram, 0x400, 1);
+   for (i = 0; i < 10 && !rd32(ram, 0x418); i++)
+      c->run();
+   for (i = 0; i < GPU_FREE_RESULTS; i++)
+      res[i] = rd32(ram, 0x500 + 4 * i);
+   res[0] &= 0xFFFFu;
+   res[1] &= 0xFFFFu;
+   res[4] &= 0xFFFFu;
+   res[5] &= 0xFFFFu;
+   res[6] &= 0xFFFFu;
+   res[7] &= 0xFFFFu;
+   i = rd32(ram, 0x418) == 1 && (!work
+         || (rd32(ram, 0x700) == 0x00FFFFFFu && rd32(ram, 0x73C) == 0x738u));
+   unload(c);
+   return (int)i;
+}
+
+static void gpu_free_test(struct core *c, const patch_manager_game_t *game)
+{
+   const patch_manager_patch_t *p = &game->patches[0];
+   uint32_t without[GPU_FREE_RESULTS], with[GPU_FREE_RESULTS];
+   int section;
+
+   if (p->code_words < GPU_FREE_ROUTINE_WORDS)
+      return;
+   write_bios(gpu_free_program,
+         sizeof(gpu_free_program) / sizeof(gpu_free_program[0]));
+   for (section = 0; section < 2; section++)
+   {
+      int ok = gpu_free_run(c, p, 1, section, 0, without)
+         && gpu_free_run(c, p, 1, section, 1, with);
+      if (getenv("PM_GPU_FREE_VERBOSE"))
+         printf("  %s: dma %u/%u idle %u/%u dicr %08x/%08x istat %08x/%08x"
+               " vblank %u/%u pixels %04x %04x %04x / %04x %04x %04x\n",
+               section ? "section" : "range",
+               (unsigned)without[0], (unsigned)with[0],
+               (unsigned)without[1], (unsigned)with[1],
+               (unsigned)without[2], (unsigned)with[2],
+               (unsigned)without[3], (unsigned)with[3],
+               (unsigned)without[4], (unsigned)with[4],
+               (unsigned)without[5], (unsigned)without[6],
+               (unsigned)without[7], (unsigned)with[5],
+               (unsigned)with[6], (unsigned)with[7]);
+      check(ok, section
+            ? "the free GPU test program runs, a section's DMA done"
+            : "the free GPU test program runs, the patch code's DMA done");
+      if (!ok)
+         continue;
+      check(without[0] && with[0] == without[0],
+            "free work leaves the game's DMA its time");
+      check(without[1] && with[1] == without[1],
+            "free work leaves the game's drawing its time");
+      check(with[4] == without[4],
+            "free work leaves the vertical blank where it was");
+      check(with[2] == without[2] && with[3] == without[3],
+            "free work leaves the DMA's and the interrupts' flags alone");
+      check(with[5] == 0x03E0u && without[5] == 0x03E0u,
+            "the game's drawing is drawn");
+      check(with[6] == 0x001Fu && with[7] == 0x7C00u
+            && !without[6] && !without[7],
+            "the free work's drawing is drawn");
+   }
+   write_bios(idle_loop, sizeof(idle_loop) / sizeof(idle_loop[0]));
+}
+
+
+/* A free section opened with 2 puts the console's RAM, the GTE's
+ * registers and the scratchpad back as they were when it closes; one
+ * opened with 1 leaves what was done in it
+ * (tools/patch_manager/keep_test.S) */
+static const uint32_t keep_program[] = {
+   0x3C081F80u, 0x3C0A8000u, 0x40026000u, 0x3C014000u, 0x00411025u, 0x40826000u,
+   0x00000000u, 0x8D420400u, 0x00000000u, 0x1040FFFDu, 0x00000000u, 0x3C021234u,
+   0x34425678u, 0x48C20000u, 0x34030ABCu, 0x48834800u, 0xAD020000u, 0xAD420600u,
+   0x8D4E0404u, 0x00000000u, 0xAD0E2068u, 0x48C00000u, 0x48804800u, 0xAD000000u,
+   0xAD400600u, 0xAD002068u, 0x48420000u, 0x48034800u, 0xAD420500u, 0xAD430504u,
+   0x8D020000u, 0x00000000u, 0xAD420508u, 0x8D420600u, 0x00000000u, 0xAD42050Cu,
+   0x34020001u, 0xAD420418u, 0x1000FFFFu, 0x00000000u
+};
+
+static int keep_run(struct core *c, uint32_t mode, uint32_t *res)
+{
+   uint8_t *ram;
+   unsigned i;
+
+   opt_value = lane_on;
+   if (!load(c, "pm_patched.cue"))
+      return 0;
+   ram = (uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   if (!ram)
+      return 0;
+   c->run();
+   wr32(ram, 0x404, mode);
+   wr32(ram, 0x400, 1);
+   for (i = 0; i < 10 && !rd32(ram, 0x418); i++)
+      c->run();
+   for (i = 0; i < 4; i++)
+      res[i] = rd32(ram, 0x500 + 4 * i);
+   i = rd32(ram, 0x418) == 1;
+   unload(c);
+   return (int)i;
+}
+
+static void keep_test(struct core *c)
+{
+   uint32_t res[4];
+
+   write_bios(keep_program, sizeof(keep_program) / sizeof(keep_program[0]));
+   check(keep_run(c, 2, res) && res[0] == 0x12345678u && res[1] == 0xABCu
+         && res[2] == 0x12345678u && res[3] == 0x12345678u,
+         "a section opened with 2 puts the RAM, the GTE and the scratchpad back");
+   check(keep_run(c, 1, res) && !res[0] && !res[1] && !res[2] && !res[3],
+         "a section opened with 1 leaves them as it made them");
+   write_bios(idle_loop, sizeof(idle_loop) / sizeof(idle_loop[0]));
+}
+
+/* Wait for the host to open the section, report that it is open, then
+ * wait for permission to close it. Read the restored word as the guest. */
+static const uint32_t cheat_section_program[] = {
+   0x3C081F80u, 0x3C0A8000u,
+   0x8D420400u, 0, 0x1040FFFDu, 0, /* wait at RAM[400] */
+   0x34020002u, 0xAD022068u,        /* open a RAM-restoring section */
+   0x34020022u, 0xA1420FFFu,        /* touch only the first page at 0xFFF */
+   0x3402BEEFu, 0xAD420600u,        /* live RAM differs from the kept copy */
+   0x34020001u, 0xAD420410u,        /* RAM[410] = open */
+   0xAD002060u,                     /* idle until next event */
+   0x8D420420u, 0, 0x1040FFFCu, 0, /* wait at RAM[420] */
+   0xAD002068u,                     /* close the section */
+   0x8D420600u, 0, 0xAD420500u,     /* RAM[500] = restored word */
+   0x34020001u, 0xAD420418u,        /* RAM[418] = closed */
+   0x8D420430u, 0, 0x1040FFFDu, 0, /* wait at RAM[430] before opening again */
+   0x1000FFE4u, 0
+};
+
+static void cheat_section_case(struct core *c, uint32_t kept,
+      uint32_t live, uint32_t expected, bool load_state, bool split_page)
+{
+   uint8_t *ram, *state = NULL;
+   size_t size;
+   unsigned i;
+
+   if (!load(c, "pm_patched.cue"))
+   {
+      check(0, "load cheat section fixture");
+      return;
+   }
+   ram = (uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   c->run();
+   wr32(ram, 0x600, kept);
+   /* A false guard keeps the code from modifying either fixture value. */
+   if (split_page)
+   {
+      ram[0xFFF] = 0xFE;
+      ram[0x1000] = 0x22;
+      c->cheat_set(0, true, "A4000604 ABCDEF12 A7000FFF 11112222 00000000 FFFF");
+   }
+   else
+      c->cheat_set(0, true, "A4000604 ABCDEF12 A7000600 11112222 00000000 FFFF");
+   wr32(ram, 0x400, 1);
+   for (i = 0; i < 10 && !rd32(ram, 0x410); i++)
+      c->run();
+   check(rd32(ram, 0x410) == 1 && !rd32(ram, 0x418),
+         "guest opened the RAM-restoring section and is waiting");
+   if (split_page)
+   {
+      check(ram[0xFFF] == 0x22 && ram[0x1000] == 0x22,
+            "guest made the live halfword match on just one page");
+      c->cheat_set(0, false, NULL);
+      check(ram[0xFFF] == 0x11 && ram[0x1000] == 0x11,
+            "disable restores both live bytes");
+      wr32(ram, 0x420, 1);
+      for (i = 0; i < 10 && !rd32(ram, 0x418); i++)
+         c->run();
+      check(rd32(ram, 0x418) == 1 && ram[0xFFF] == 0xFE && ram[0x1000] == 0x22,
+            "closing preserves the whole kept halfword across pages");
+      goto done;
+   }
+   if (load_state)
+   {
+      check(rd32(ram, 0x600) == 0xBEEF && kept != 0xBEEF,
+            "save while live RAM and kept RAM have different values");
+      size = c->serialize_size();
+      state = (uint8_t *)malloc(size);
+      if (!state || !c->serialize(state, size))
+      {
+         check(0, "save the open section");
+         goto done;
+      }
+      wr32(ram, 0x420, 1);
+      for (i = 0; i < 10 && !rd32(ram, 0x418); i++)
+         c->run();
+      check(rd32(ram, 0x418) == 1 && rd32(ram, 0x500) == kept,
+            "first close proves the kept value differs from the saved live value");
+      wr32(ram, 0x600, 0xFACE);
+      wr32(ram, 0x410, 0);
+      wr32(ram, 0x418, 0);
+      wr32(ram, 0x420, 0);
+      wr32(ram, 0x430, 1);
+      for (i = 0; i < 10 && !rd32(ram, 0x410); i++)
+         c->run();
+      check(rd32(ram, 0x410) == 1 && !rd32(ram, 0x418),
+            "guest opened a second section with different kept RAM");
+      wr32(ram, 0x420, 1);
+      for (i = 0; i < 10 && !rd32(ram, 0x418); i++)
+         c->run();
+      check(rd32(ram, 0x418) == 1 && rd32(ram, 0x500) == 0xFACE,
+            "guest closed the second section and read its distinct kept RAM");
+      if (!c->unserialize(state, size))
+      {
+         check(0, "load the open section");
+         goto done;
+      }
+      check(rd32(ram, 0x410) == 1 && rd32(ram, 0x600) == 0xBEEF,
+            "loading the open section restores its separate live value");
+      check(!rd32(ram, 0x418), "loading returns to before the guest closed the section");
+   }
+   wr32(ram, 0x600, live);
+   c->cheat_set(0, false, NULL);
+   check(rd32(ram, 0x600) == (live == 0x2222 ? 0x1111 : live),
+         "disable restores a matching live value and preserves a third value");
+   wr32(ram, 0x420, 1);
+   for (i = 0; i < 10 && !rd32(ram, 0x418); i++)
+      c->run();
+   if (rd32(ram, 0x500) != expected)
+      printf("  guest read %04X after close, expected %04X\n",
+            (unsigned)rd32(ram, 0x500), (unsigned)expected);
+   check(rd32(ram, 0x418) == 1 && rd32(ram, 0x500) == expected,
+         "the guest reads the expected value after the section closes");
+done:
+   free(state);
+   unload(c);
+}
+
+static void cheat_parser_test(struct core *c)
+{
+   static const char * const invalid[] = {
+      "D0093014 80093016BEEF", "E0093014 80093016BEEF",
+      "50000202 80093016BEEF", "C2090000 80093016BEEF",
+      "A7000600 80093016BEEF", "A6000600 80093016BEEF",
+      "90000600 80093016BEEF", "A8000600 11112222 80093016BEEF",
+      "A800060011112222 80093016BEEF",
+      "C2090000 0001 FF093016 12345678",
+      "C2000600 0001 80000700DEADBEEF",
+      "80093016BEEF 80000600 0",
+      "00000000 80093016BEEF",
+      "A77FFFFF 11112222",
+      "D0093014 0001 FF0930160000 80093016BEEF",
+      "80093016BEEF C2000600 0002 0xF6000000+0x00000000",
+      "80093016BEEF 50000202 0001 0xF6000000+0x00000000",
+      "80093016BEEF 50000202 0001 50000302 0002",
+      "80093016BEEF 50000100 0000 C2000600 0002",
+      "80093016BEEF 0x", "80093016BEEF 0X",
+      "80093016BEEF 0x+0 80000720 CAFE",
+      "80093016BEEF 0x0", "80093016BEEF 0X0X0",
+      "80093016BEEF 80000720 0x0xCAFE",
+      "80093016BEEF 80000720 0x0 xCAFE",
+      "0x0xA4000604+0xABCDEF12 80000720 CAFE",
+      "12345", "80093016BEEF 12345", "0", "", NULL
+   };
+   const char *guarded = "A4000604 ABCDEF12 A7000600 11112222 00000000 FFFF";
+   char *long_code;
+   uint8_t *ram;
+   unsigned i;
+   bool long_ok = true;
+
+   if (!load(c, "pm_patched.cue"))
+   {
+      check(0, "load cheat parser fixture");
+      return;
+   }
+   ram = (uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   c->run();
+   wr32(ram, 0x600, 0x1111);
+   wr32(ram, 0x604, 0xABCDEF12u);
+   c->cheat_set(0, true, guarded);
+   c->run();
+   check(rd32(ram, 0x600) == 0x2222, "guarded A7 applies");
+
+   wr32(ram, 0x604, 0);
+   for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+   {
+      wr32(ram, 0x604, 0);
+      c->cheat_set(0, true, invalid[i]);
+      c->run();
+      check(rd32(ram, 0x600) == 0x2222 && !rd32(ram, 0x93014) && !rd32(ram, 0x720),
+            "malformed enabled replacement preserves the slot and its RAM");
+      wr32(ram, 0x600, 0x1111);
+      wr32(ram, 0x604, 0xABCDEF12u);
+      c->run();
+      check(rd32(ram, 0x600) == 0x2222,
+            "the previously installed slot still applies after a rejected replacement");
+      if (rd32(ram, 0x600) != 0x2222)
+      {
+         c->cheat_set(0, true, guarded);
+         c->run();
+      }
+      wr32(ram, 0x93014, 0);
+      wr32(ram, 0x720, 0);
+   }
+   wr32(ram, 0x604, 0);
+   c->cheat_set(0, true, guarded);
+   c->run();
+   check(rd32(ram, 0x600) == 0x2222, "identical resubmission has no undo");
+   c->cheat_set(0, false, NULL);
+   check(rd32(ram, 0x600) == 0x1111, "explicit disable still restores A7");
+
+   c->cheat_set(0, true,
+         "80000000 80093010 1234 FF0930129999 0x80093014 5678 "
+         "50000202 0100 80093020 1000 50000204 0100 90093024 FFFFFF01 0+0");
+   c->run();
+   check(rd32(ram, 0x93010) == 0x1234 && rd32(ram, 0x93014) == 0x5678,
+         "recover a split code, accept a legacy 0x prefix and skip standalone unknown");
+   check(rd32(ram, 0x93020) == 0x10001000 &&
+         rd32(ram, 0x93024) == 0xFFFFFF01u && rd32(ram, 0x93028) == 1,
+         "50/80 keeps the legacy increment and 50/90 uses all 16 bits");
+   c->cheat_reset();
+
+   wr32(ram, 0x600, 0);
+   wr32(ram, 0x700, 0);
+   c->cheat_set(0, true,
+         "50000202 0001 D0000600 1234 0xF6000000+0x00000000 0+0 80000700 0010");
+   c->run();
+   check(!rd32(ram, 0x700), "reserved padding preserves a false slide condition");
+   wr32(ram, 0x600, 0x1234);
+   c->run();
+   check(rd32(ram, 0x700) == 0x00110010, "a legacy slide can cross reserved padding");
+   c->cheat_reset();
+
+   c->cheat_set(0, true, "C2000600 0002 0xF6000000+0x00000000 0+0 80000708 0000");
+   c->run();
+   check(rd32(ram, 0x708) == 0x1234, "a legacy copy can cross reserved padding");
+   c->cheat_reset();
+
+   c->cheat_set(0, true, "50000204 0001 50000302 0002 80000710 0010");
+   c->run();
+   check(rd32(ram, 0x710) == 0x00120010 && rd32(ram, 0x714) == 0x0014,
+         "a second slide replaces the count and strides of the first");
+   c->cheat_reset();
+
+   c->cheat_set(0, true, "50000100 0000 C2000600 0002 80000718 0000");
+   c->run();
+   check(rd32(ram, 0x718) == 0x1234, "a copy after a slide uses its own count and strides");
+   c->cheat_reset();
+
+   wr32(ram, 0x600, 0);
+   wr32(ram, 0x700, 0);
+   c->cheat_set(0, true, "50000202 0001 D0000600 1234 80000700 0010");
+   c->run();
+   check(!rd32(ram, 0x700), "a false condition skips the entire slide");
+   wr32(ram, 0x600, 0x1234);
+   c->run();
+   check(rd32(ram, 0x700) == 0x00110010, "a condition can follow the legacy slide prefix");
+   c->cheat_reset();
+
+   c->cheat_set(0, true, "0xA4000604 0xABCDEF12 80000704BEEF 00000000 FFFF");
+   c->run();
+   check(!rd32(ram, 0x704), "a prefixed A4 with a false guard skips the write");
+   wr32(ram, 0x604, 0xABCDEF12u);
+   c->run();
+   check(rd32(ram, 0x704) == 0xBEEF, "a prefixed A4 with a matching guard allows the write");
+   c->cheat_reset();
+
+   c->cheat_set(0, true, "80000604 0000xA4000604+0xABCDEF12 80000720 BEEF");
+   c->run();
+   check(rd32(ram, 0x604) == 0xABCD0000u && !rd32(ram, 0x720),
+         "a trailing zero in the preceding operand cannot hide an A4 guard");
+   c->cheat_reset();
+   wr32(ram, 0x720, 0);
+   c->cheat_set(0, true, "80000604 0001xA4000604+0xABCDEF12 80000720 BEEF");
+   c->run();
+   check(rd32(ram, 0x604) == 0xABCD0001u && !rd32(ram, 0x720),
+         "a different preceding operand takes the same A4 guard path");
+   c->cheat_reset();
+   c->cheat_set(0, true, "80000604 EF12xA4000604+0xABCDEF12 80000720 BEEF");
+   c->run();
+   check(rd32(ram, 0x604) == 0xABCDEF12u && rd32(ram, 0x720) == 0xBEEF,
+         "a matching A4 guard still allows the write after a separator");
+   c->cheat_reset();
+
+   c->cheat_set(0, true, "50000202 0101 10093034 0001");
+   c->run();
+   check(rd32(ram, 0x93034) == 0x00020001,
+         "legacy increment slide uses the low byte of the step");
+   c->cheat_reset();
+
+   c->cheat_set(0, true,
+         "D0093010 1234 0xF6000000+0x00000000 0+0 80093030 BEEF");
+   wr32(ram, 0x93010, 0);
+   c->run();
+   check(!rd32(ram, 0x93030), "reserved padding preserves a false comparison");
+   wr32(ram, 0x93010, 0x1234);
+   c->run();
+   check(rd32(ram, 0x93030) == 0xBEEF,
+         "foreign universal-list padding leaves the Beetle condition pending");
+   c->cheat_reset();
+
+   c->cheat_set(0, true, "808FFFFF 1234");
+   c->run();
+   /* The last byte of mapped Patch Manager RAM can also be a legacy
+    * boundary. Use an A4 on the last full word to observe the write. */
+   c->cheat_set(1, true, "A48FFFFC 34000000 8009302C 9ABC");
+   c->run();
+   check(rd32(ram, 0x9302C) == 0x9ABC, "legacy 80 writes the mapped byte at a boundary");
+   c->cheat_reset();
+
+   wr32(ram, 0x600, 0x1234);
+   c->cheat_set(0, true, "A7000600 12345678 A7000600 56789ABC");
+   c->run();
+   check(rd32(ram, 0x600) == 0x9ABC, "matching writes chain");
+   c->cheat_reset();
+   check(rd32(ram, 0x600) == 0x1234, "restore unwinds the chain");
+
+   c->cheat_set(0, true, "A8000600 349A");
+   c->run();
+   check(rd32(ram, 0x600) == 0x129A, "A8 replaces only its matching byte");
+   c->cheat_set(0, false, NULL);
+   check(rd32(ram, 0x600) == 0x1234, "A8 disable restores only its matching byte");
+
+   /* Slots apply in index order whatever order they come in: one set
+    * before an installed later slot, then replaced by a longer one, then
+    * by a shorter one; the later slot's write lands last each time. */
+   c->cheat_set(1, true, "80000740 2222");
+   c->cheat_set(0, true, "80000740 1111 80000744 1111");
+   c->run();
+   check(rd32(ram, 0x740) == 0x2222 && rd32(ram, 0x744) == 0x1111,
+         "a slot set before an installed later slot applies before it");
+   c->cheat_set(0, true, "80000740 3333 80000744 3333 80000748 3333");
+   c->run();
+   check(rd32(ram, 0x740) == 0x2222 && rd32(ram, 0x748) == 0x3333,
+         "a longer replacement keeps its place before the later slot");
+   wr32(ram, 0x744, 0);
+   wr32(ram, 0x748, 0);
+   c->cheat_set(0, true, "80000744 4444");
+   c->cheat_set(1, true, "80000748 5555");
+   c->run();
+   check(rd32(ram, 0x744) == 0x4444 && rd32(ram, 0x748) == 0x5555,
+         "shorter replacements of both slots apply");
+   c->cheat_set(1, true, "80000744 6666");
+   c->run();
+   check(rd32(ram, 0x744) == 0x6666, "the later slot still writes last");
+   c->cheat_reset();
+
+   long_code = (char *)malloc(1000 * 13 + 1);
+   if (long_code)
+   {
+      for (i = 0; i < 1000; i++)
+         sprintf(long_code + 13 * i, "80%06X%04X ", 0x94000 + 4 * i, i + 1);
+      c->cheat_set(0, true, long_code);
+      c->run();
+      for (i = 0; i < 1000; i++)
+         if (rd32(ram, 0x94000 + 4 * i) != i + 1)
+            long_ok = false;
+      c->cheat_reset();
+   }
+   check(long_code && long_ok, "all 1,000 commands reach guest RAM");
+   free(long_code);
+   unload(c);
+
+   if (!load(c, "pm_other.cue"))
+   {
+      check(0, "load fixture with no Patch Manager RAM");
+      return;
+   }
+   ram = (uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   c->run();
+   ram[0x1FFFFF] = 0xA5;
+   c->cheat_set(0, true, "907FFFFF 12345678");
+   c->run();
+   check(ram[0x1FFFFF] == 0xA5, "90 needs a fully mapped destination");
+   c->cheat_set(0, true, "807FFFFF 1234");
+   c->run();
+   check(ram[0x1FFFFF] == 0x34, "80 still writes the last mapped byte");
+   unload(c);
+}
+
+/* Warm two instructions through a mirror and sample them after external
+ * writes. Only a changed RAM word may replace the cached instruction. */
+static const uint32_t cheat_cache_program[] = {
+   0x3C081F80u, 0x3C0A8000u,
+   0x3C09FFFEu, 0x3C0B0001u, 0x356BE988u, 0xAD2B0130u, /* enable I-cache */
+   0x3C108020u, 0x36100600u, 0x26110100u, /* $s0 = mirror+600, $s1 = mirror+700 */
+   0x8D420400u, 0, 0x1040FFFDu, 0,        /* wait for code at RAM[600] and [700] */
+   0x0200F809u, 0, 0xAD420500u,          /* warm both instructions and record $v0 */
+   0x0220F809u, 0, 0xAD420504u,
+   0x8D420404u, 0, 0x1040FFFDu, 0,        /* wait for the crossing write */
+   0x0200F809u, 0, 0xAD420514u,
+   0x8D420408u, 0, 0x1040FFFDu, 0,        /* wait for the crossing undo */
+   0x0220F809u, 0, 0xAD420518u,
+   0x8D42040Cu, 0, 0x1040FFFDu, 0,        /* wait to open the section */
+   0x34020002u, 0xAD022068u,               /* open */
+   0x3C022402u, 0x34420044u, 0xAD420700u, /* change only the second instruction */
+   0xAD002068u,                           /* close */
+   0x0200F809u, 0, 0xAD420508u,          /* execute both instructions again */
+   0x0220F809u, 0, 0xAD42050Cu,
+   0x34020001u, 0xAD420510u,
+   0x8D420414u, 0, 0x1040FFFDu, 0,        /* wait for a change in the second word */
+   0x0200F809u, 0, 0xAD42051Cu,
+   0x8D42041Cu, 0, 0x1040FFFDu, 0,        /* wait for undo to change the second word */
+   0x0220F809u, 0, 0xAD420520u,
+   0x1000FFFFu, 0
+};
+
+static void cheat_cache_test(struct core *c)
+{
+   uint8_t *ram;
+   unsigned offset, i;
+
+   if (!write_bios(cheat_cache_program,
+            sizeof(cheat_cache_program) / sizeof(cheat_cache_program[0])) ||
+       !load(c, "pm_patched.cue"))
+   {
+      check(0, "load the instruction-cache fixture");
+      return;
+   }
+   ram = (uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   c->run();
+   for (offset = 0x600; offset <= 0x700; offset += 0x100)
+   {
+      wr32(ram, offset, 0x24020011u); /* addiu $v0, $zero, 0x11 */
+      wr32(ram, offset + 4, 0x03E00008u); /* jr $ra */
+      wr32(ram, offset + 8, 0);
+   }
+   wr32(ram, 0x400, 1);
+   for (i = 0; i < 10 && !rd32(ram, 0x504); i++)
+      c->run();
+   check(rd32(ram, 0x500) == 0x11 && rd32(ram, 0x504) == 0x11,
+         "guest warmed both instructions through a cached mirror");
+   wr32(ram, 0x600, 0x24020022u);
+   wr32(ram, 0x700, 0x24020033u);
+   ram[0x5FF] = 0;
+   c->cheat_set(0, true, "800005FF 22AA");
+   c->run();
+   check(ram[0x5FF] == 0xAA && rd32(ram, 0x600) == 0x24020022u,
+         "crossing cheat changed the first word only");
+   wr32(ram, 0x404, 1);
+   for (i = 0; i < 10 && !rd32(ram, 0x514); i++)
+      c->run();
+   check(rd32(ram, 0x514) == 0x11, "crossing cheat keeps the untouched cached word");
+
+   ram[0x6FF] = 0xAA;
+   c->cheat_set(0, true, "A70006FF 33BB33AA");
+   c->cheat_set(0, false, NULL);
+   check(ram[0x6FF] == 0xBB && rd32(ram, 0x700) == 0x24020033u,
+         "crossing undo changed the first word only");
+   wr32(ram, 0x408, 1);
+   for (i = 0; i < 10 && !rd32(ram, 0x518); i++)
+      c->run();
+   check(rd32(ram, 0x518) == 0x11, "crossing undo keeps the untouched cached word");
+
+   wr32(ram, 0x40C, 1);
+   for (i = 0; i < 10 && !rd32(ram, 0x510); i++)
+      c->run();
+   check(rd32(ram, 0x510) == 1 && rd32(ram, 0x600) == 0x24020022u &&
+         rd32(ram, 0x700) == 0x24020033u,
+         "guest finished the section and RAM contains both host edits");
+   check(rd32(ram, 0x508) == 0x11, "section close preserves an untouched cached word");
+   check(rd32(ram, 0x50C) == 0x33, "section close refreshes the restored cached word");
+
+   c->cheat_set(0, true, "800005FF 44AA");
+   c->run();
+   check(ram[0x5FF] == 0xAA && rd32(ram, 0x600) == 0x24020044u,
+         "crossing cheat changed the second word only");
+   wr32(ram, 0x414, 1);
+   for (i = 0; i < 10 && !rd32(ram, 0x51C); i++)
+      c->run();
+   check(rd32(ram, 0x51C) == 0x44, "crossing cheat refreshes the changed cached word");
+
+   c->cheat_set(0, true, "A70006FF 55BB33BB");
+   c->cheat_set(0, false, NULL);
+   check(ram[0x6FF] == 0xBB && rd32(ram, 0x700) == 0x24020055u,
+         "crossing undo changed the second word only");
+   wr32(ram, 0x41C, 1);
+   for (i = 0; i < 10 && !rd32(ram, 0x520); i++)
+      c->run();
+   check(rd32(ram, 0x520) == 0x55, "crossing undo refreshes the changed cached word");
+   unload(c);
+}
+
+static int cheat_mode(const char *core_path, const char *dynarec)
+{
+   const patch_manager_game_t *game = patch_manager_find("SCUS-94300");
+   core_handle_t h = CORE_OPEN(core_path);
+   struct core c;
+
+   if (!game || !h || !core_syms(h, &c) ||
+       !write_bios(cheat_section_program,
+            sizeof(cheat_section_program) / sizeof(cheat_section_program[0])) ||
+       !write_disc("pm_patched", "cdrom:SCUS_943.00;1") ||
+       !write_disc("pm_other", "cdrom:XXXX-000.00;1"))
+      return 1;
+   extra_key = OPT_CPU_DYNAREC;
+   extra_value = dynarec;
+   /* Free sections run only with a patch on */
+   opt_key = game->patches[0].key;
+   lane_on = game->patches[0].values[0].value;
+   opt_value = lane_on;
+   variable_size = 1;
+   cheat_section_case(&c, 0x2222, 0x2222, 0x1111, true, false);
+   cheat_section_case(&c, 0xCAFE, 0x2222, 0xCAFE, true, false);
+   cheat_section_case(&c, 0x2222, 0xCAFE, 0x1111, true, false);
+   cheat_section_case(&c, 0x2222, 0x2222, 0x1111, false, false);
+   cheat_section_case(&c, 0, 0, 0, false, true);
+   cheat_parser_test(&c);
+   if (!strcmp(dynarec, "disabled"))
+      cheat_cache_test(&c);
+   variable_size = 0;
+   return failures != 0;
+}
+
+
+/* A section opened while one is open is part of it: its close leaves the
+ * first open, which puts the RAM back only as it closes
+ * (tools/patch_manager/nest_test.S) */
+static const uint32_t nest_program[] = {
+   0x3C081F80u, 0x3C0A8000u, 0x8D420400u, 0x00000000u, 0x1040FFFDu,
+   0x00000000u, 0x3C021234u, 0x34425678u, 0xAD420600u, 0x340E0002u,
+   0xAD0E2068u, 0xAD400600u, 0x340E0001u, 0xAD0E2068u, 0xAD002068u,
+   0x8D420600u, 0x00000000u, 0xAD420500u, 0xAD002068u, 0x8D420600u,
+   0x00000000u, 0xAD420504u, 0x34020001u, 0xAD420418u, 0x1000FFFFu,
+   0x00000000u, 0x00000000u, 0x00000000u
+};
+
+static void nest_test(struct core *c)
+{
+   uint32_t res[4];
+
+   write_bios(nest_program, sizeof(nest_program) / sizeof(nest_program[0]));
+   check(keep_run(c, 2, res) && !res[0],
+         "a section opened inside one leaves it open as it closes");
+   check(res[1] == 0x12345678u,
+         "the first section puts the RAM back as it closes");
+   write_bios(idle_loop, sizeof(idle_loop) / sizeof(idle_loop[0]));
+}
+
+/* What a section opened with 2 puts back is all the section changed:
+ * words, bytes and halves the processor stored in many pages, an ordering
+ * table the DMA cleared, the GTE and the scratchpad; and a state saved
+ * while the section is open goes on to the same end, also loaded by the
+ * other CPU core (tools/patch_manager/section_test.S) */
+static const uint32_t section_program[] = {
+   0x3C081F80u, 0x3C0A8000u, 0x40026000u, 0x3C014000u, 0x00411025u, 0x40826000u,
+   0x00000000u, 0x00008025u, 0x00008825u, 0x00009025u, 0x3C020800u, 0xAD0210F0u,
+   0x8D420400u, 0x00000000u, 0x1040FFFDu, 0x00000000u, 0x3C021234u, 0x34425678u,
+   0x48C20000u, 0x34030ABCu, 0x48834800u, 0xAD020000u, 0x34020001u, 0xAD420410u,
+   0x8D420408u, 0x00000000u, 0x1040FFFDu, 0x00000000u, 0x8D4E0404u, 0x8D580424u,
+   0x8D590428u, 0xAD0E2068u, 0x48C00000u, 0x48804800u, 0xAD000000u, 0x3C0B8010u,
+   0x3C0C8018u, 0xAD6B0000u, 0x256B1004u, 0x0179102Bu, 0x1440FFFCu, 0x00000000u,
+   0x3402005Au, 0xA1821001u, 0x3402A55Au, 0xA5822002u, 0x3C02CAFEu, 0x3442F00Du,
+   0xA9823004u, 0xB9823001u, 0x3C020019u, 0x34420040u, 0xAD0210E0u, 0x34020010u,
+   0xAD0210E4u, 0x3C021100u, 0x34420002u, 0xAD0210E8u, 0x34020001u, 0xAD42041Cu,
+   0x8D42042Cu, 0x00000000u, 0x1040000Au, 0x00000000u, 0x34020003u, 0xAD022068u,
+   0x48500000u, 0x8D110000u, 0x3C028010u, 0x8C520000u, 0x48C00000u, 0xAD000000u,
+   0xAC480000u, 0x8D4F0414u, 0x00000000u, 0x11E00006u, 0x00000000u, 0xAD002060u,
+   0x8D420420u, 0x00000000u, 0x1040FFFCu, 0x00000000u, 0xAD002068u, 0x2718FFFFu,
+   0x1F00FFCAu, 0x00000000u, 0x48420000u, 0x48034800u, 0xAD420500u, 0xAD430504u,
+   0x8D020000u, 0x00000000u, 0xAD420508u, 0xAD500510u, 0xAD510514u, 0xAD520518u,
+   0x34020001u, 0xAD420418u, 0x1000FFFFu, 0x00000000u
+};
+
+#define SECTION_RAM 0x200000
+
+/* The program writes 3 to the port in its section */
+static uint32_t section_back;
+
+/* The program run to its end: the RAM as it was before the section in
+ * before, as it is after in after. wait: it waits in the section, where a
+ * state is saved (to state, *size its size) or, when *size is set, the
+ * one given is loaded in place of running to there. times sections are
+ * made, each storing in the pages up to the address end */
+static int section_run_n(struct core *c, uint32_t mode, int wait,
+      uint8_t *before, uint8_t *after, uint8_t *state, size_t *size,
+      uint32_t times, uint32_t end)
+{
+   uint8_t *ram;
+   unsigned i;
+   int ok = 0;
+
+   opt_value = lane_on;
+   if (!load(c, "pm_patched.cue"))
+      return 0;
+   ram = (uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   if (!ram)
+      return 0;
+   c->run();
+   if (state && *size)
+   {
+      c->run();
+      if (!c->unserialize(state, *size))
+      {
+         unload(c);
+         return 0;
+      }
+   }
+   else
+   {
+      wr32(ram, 0x404, mode);
+      wr32(ram, 0x414, (uint32_t)wait);
+      wr32(ram, 0x424, times);
+      wr32(ram, 0x42C, section_back);
+      wr32(ram, 0x428, end);
+      wr32(ram, 0x400, 1);
+      for (i = 0; i < 10 && !rd32(ram, 0x410); i++)
+         c->run();
+      wr32(ram, 0x408, 1);
+      if (before)
+         memcpy(before, ram, SECTION_RAM);
+      if (wait)
+      {
+         for (i = 0; i < 10 && !rd32(ram, 0x41c); i++)
+            c->run();
+         if (!rd32(ram, 0x41c))
+         {
+            unload(c);
+            return 0;
+         }
+         if (state)
+         {
+            *size = c->serialize_size();
+            if (!*size || !c->serialize(state, *size))
+            {
+               unload(c);
+               return 0;
+            }
+         }
+      }
+   }
+   if (wait)
+      wr32(ram, 0x420, 1);
+   for (i = 0; i < 10 && !rd32(ram, 0x418); i++)
+      c->run();
+   ok = rd32(ram, 0x418) == 1;
+   memcpy(after, ram, SECTION_RAM);
+   unload(c);
+   return ok;
+}
+
+static int section_run(struct core *c, uint32_t mode, int wait,
+      uint8_t *before, uint8_t *after, uint8_t *state, size_t *size)
+{
+   return section_run_n(c, mode, wait, before, after, state, size, 1,
+         0x80180000u);
+}
+
+/* after is before but for what the program stores once the section is
+ * closed */
+static int section_put_back(const uint8_t *before, const uint8_t *after)
+{
+   uint32_t a;
+   for (a = 0; a < SECTION_RAM; a += 4)
+   {
+      if (a == 0x418 || (a >= 0x500 && a < 0x51C))
+         continue;
+      if (rd32(before, a) != rd32(after, a))
+      {
+         if (getenv("PM_VERBOSE"))
+            printf("  0x%06x: %08x before, %08x after\n", (unsigned)a,
+                  (unsigned)rd32(before, a), (unsigned)rd32(after, a));
+         return 0;
+      }
+   }
+   return rd32(after, 0x500) == 0x12345678u && rd32(after, 0x504) == 0xABCu
+      && rd32(after, 0x508) == 0x12345678u;
+}
+
+static void section_test(struct core *c, const char *dynarec)
+{
+   static uint8_t before[SECTION_RAM], after[SECTION_RAM], other[SECTION_RAM];
+   static uint8_t state[32u << 20];
+   size_t size = 0;
+
+   write_bios(section_program,
+         sizeof(section_program) / sizeof(section_program[0]));
+   check(section_run(c, 2, 0, before, after, NULL, NULL)
+         && section_put_back(before, after),
+         "a section opened with 2 puts back all it changed");
+   section_back = 1;
+   check(section_run(c, 2, 0, before, after, NULL, NULL)
+         && section_put_back(before, after)
+         && rd32(after, 0x510) == 0x12345678u
+         && rd32(after, 0x514) == 0x12345678u
+         && rd32(after, 0x518) == rd32(before, 0x100000),
+         "3 puts all of it back in the open section, which goes on");
+   section_back = 0;
+   check(section_run(c, 1, 0, before, after, NULL, NULL)
+         && !rd32(after, 0x500) && !rd32(after, 0x504) && !rd32(after, 0x508)
+         && rd32(after, 0x41c) == 1
+         && rd32(after, 0x100000) == 0x80100000u
+         && rd32(after, 0x17F1FC) == 0x8017F1FCu
+         && after[0x181001] == 0x5A && rd32(after, 0x182000) == 0xA55A0000u
+         && rd32(after, 0x183000) == 0xFEF00D00u
+         && rd32(after, 0x183004) == (rd32(before, 0x183004) & 0xFFFFFF00u) + 0xCAu
+         && rd32(after, 0x190040) == 0x0019003Cu
+         && rd32(after, 0x190004) == 0x00FFFFFFu,
+         "a section opened with 1 leaves all of it");
+   check(section_run(c, 2, 1, before, after, state, &size)
+         && section_put_back(before, after),
+         "a section that waits puts back all it changed");
+   check(size && section_run(c, 2, 1, NULL, other, state, &size)
+         && !memcmp(after, other, SECTION_RAM),
+         "a state saved in an open section goes on as the run did");
+   if (getenv("PM_VERBOSE"))
+   {
+      /* what a section that puts back costs the host: 2000 of them, each
+       * storing in 13 pages, against 2000 that put nothing back */
+      clock_t t0 = clock(), t1, t2;
+      int ok     = section_run_n(c, 2, 0, NULL, other, NULL, NULL, 2000,
+            0x80108000u);
+      t1 = clock();
+      ok = ok && section_run_n(c, 1, 0, NULL, other, NULL, NULL, 2000,
+            0x80108000u);
+      t2 = clock();
+      printf("  a section opened with 2: %.1f us of the host each%s\n",
+            ((double)(t1 - t0) - (double)(t2 - t1)) * 1e6 / CLOCKS_PER_SEC
+            / 2000.0, ok ? "" : " (not run to the end)");
+   }
+   /* and under the other CPU core */
+   extra_value = strcmp(dynarec, "disabled") ? "disabled" : "execute";
+   check(size && section_run(c, 2, 1, NULL, other, state, &size)
+         && !memcmp(after, other, SECTION_RAM),
+         "and loaded by the other CPU core");
+   extra_value = dynarec;
+   write_bios(idle_loop, sizeof(idle_loop) / sizeof(idle_loop[0]));
+}
+
+/* The BIOS image's program for a fault in a free section: fault_test.S,
+ * which says what it leaves in RAM */
+static const uint32_t fault_program[] = {
+   0x3C0A8000u, 0x3C08BFC0u, 0x25080070u, 0x3C09BFC0u, 0x252900B4u, 0x01405825u,
+   0x8D0C0000u, 0x25080004u, 0xAD6C0080u, 0x1509FFFCu, 0x256B0004u, 0x40806000u,
+   0x00000000u, 0x3C081F80u, 0xAD001124u, 0x8D420400u, 0x00000000u, 0x1040FFFDu,
+   0x00000000u, 0x3402DEADu, 0xAD420600u, 0x34020002u, 0xAD022068u, 0x34021234u,
+   0xAD420600u, 0xAD420602u, 0x1000FFFFu, 0x00000000u, 0x3C0A8000u, 0x3C081F80u,
+   0x8D0B1120u, 0x340D03E8u, 0x25ADFFFFu, 0x15A0FFFEu, 0x00000000u, 0x8D0C1120u,
+   0x400D6800u, 0xAD4B0510u, 0xAD4C0514u, 0xAD4D0518u, 0x340E0001u, 0xAD4E0418u,
+   0xAD002068u, 0x1000FFFFu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u
+};
+
+/* An address error in a section that keeps RAM: the section closes, what
+ * it kept put back, and the handler the console runs then, which never
+ * returns, has the console's time (on the interpreter: the dynarec takes
+ * no address errors) */
+static void fault_test(struct core *c, const char *dynarec)
+{
+   uint8_t *ram;
+   unsigned i;
+
+   if (strcmp(dynarec, "disabled"))
+      return;
+   write_bios(fault_program,
+         sizeof(fault_program) / sizeof(fault_program[0]));
+   opt_value = lane_on;
+   if (!load(c, "pm_patched.cue"))
+   {
+      check(0, "a fault in a section: the disc loads");
+      return;
+   }
+   ram = (uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   if (ram)
+   {
+      c->run();
+      wr32(ram, 0x400, 1);
+      for (i = 0; i < 10 && rd32(ram, 0x418) != 1; i++)
+         c->run();
+      c->run();
+      if (getenv("PM_VERBOSE"))
+         printf("  fault: counter %04x to %04x, cause %08x, 0x600 %08x\n",
+               (unsigned)rd32(ram, 0x510), (unsigned)rd32(ram, 0x514),
+               (unsigned)rd32(ram, 0x518), (unsigned)rd32(ram, 0x600));
+      check(rd32(ram, 0x418) == 1
+            && ((rd32(ram, 0x518) >> 2) & 0x1F) == 5,
+            "a store at an odd address in a section is an address error");
+      check(((rd32(ram, 0x514) - rd32(ram, 0x510)) & 0xFFFF) != 0,
+            "the handler of a fault in a section has the console's time");
+      check(rd32(ram, 0x600) == 0xDEAD,
+            "and what the section kept is put back");
+   }
+   else
+      check(0, "a fault in a section: the console's RAM");
+   unload(c);
+   write_bios(idle_loop, sizeof(idle_loop) / sizeof(idle_loop[0]));
+}
+
+/* Free code and free sections (PATCH_MANAGER_FREE_PORT) on a CPU core */
+static int free_mode(const char *core_path, const char *serial,
+      const char *dynarec)
+{
+   const patch_manager_game_t *game = patch_manager_find(serial);
+   core_handle_t h                  = CORE_OPEN(core_path);
+   struct core c;
+   char boot[64];
+
+   if (!game)
+   {
+      printf("FAIL: no patches for %s\n", serial);
+      return 1;
+   }
+   if (!h || !core_syms(h, &c))
+   {
+      printf("FAIL: cannot open %s\n", core_path);
+      return 1;
+   }
+   sprintf(boot, "cdrom:%.8s.%.2s;1", serial, serial + 8);
+   if (!write_disc("pm_patched", boot)
+         || !write_disc("pm_other", "cdrom:XXXX-000.00;1"))
+   {
+      printf("FAIL: cannot write the discs\n");
+      return 1;
+   }
+   extra_key   = OPT_CPU_DYNAREC;
+   extra_value = dynarec;
+   opt_key     = game->patches[0].key;
+   lane_on     = game->patches[0].values[0].value;
+   free_test(&c, game);
+   free_load_test(&c, game);
+   gpu_free_test(&c, game);
+   keep_test(&c);
+   nest_test(&c);
+   section_test(&c, dynarec);
+   fault_test(&c, dynarec);
+   extra_key = extra_value = NULL;
+   return failures != 0;
+}
+
+/* The CPU clock option leaves the console's devices their time: with the
+ * CPU above its own clock a frame holds the same sound as at it (each span
+ * of the CPU's clocks is brought to a device's with what it leaves over
+ * carried, overclock_cpu_span_to_device; rounding each span up gave the
+ * devices more time, a tenth of a percent at 230%), the CPU runs more in
+ * it, and a run goes on from a savestate as it went on, whatever the core
+ * that loads it had left over itself. On the BIOS program idle_loop, no
+ * patches. */
+static int clock_run(struct core *c, const char *scale, unsigned before,
+      uint8_t *state, size_t *size, unsigned long *sound, uint32_t *turns)
+{
+   const uint8_t *ram;
+   unsigned i;
+
+   cpu_scale = scale;
+   opt_value = NULL;
+   if (!load(c, "pm_other.cue"))
+      return 0;
+   ram = (const uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   if (!ram)
+      return 0;
+   for (i = 0; i < before; i++)
+      c->run();
+   if (state && !*size)
+   {
+      *size = c->serialize_size();
+      if (!*size || !c->serialize(state, *size))
+         return 0;
+   }
+   else if (state && !c->unserialize(state, *size))
+      return 0;
+   audio_frames = 0;
+   for (i = 0; i < 240; i++)
+      c->run();
+   *sound = audio_frames;
+   *turns = rd32(ram, IDLE_COUNT);
+   unload(c);
+   cpu_scale = NULL;
+   return 1;
+}
+
+static int clock_test(const char *core_path, const char *dynarec)
+{
+   static uint8_t state[32u << 20];
+   static const char *const scales[] = { "150%", "230%", "450%" };
+   core_handle_t h = CORE_OPEN(core_path);
+   struct core c;
+   unsigned long base, s, a, b;
+   uint32_t base_turns, turns, ta, tb;
+   size_t size = 0;
+   unsigned i;
+
+   if (!h || !core_syms(h, &c))
+   {
+      printf("FAIL: cannot open %s\n", core_path);
+      return 1;
+   }
+   if (!write_bios(idle_loop, sizeof(idle_loop) / sizeof(idle_loop[0]))
+         || !write_disc("pm_other", "cdrom:XXXX-000.00;1"))
+   {
+      printf("FAIL: cannot write the BIOS or the disc\n");
+      return 1;
+   }
+   extra_key   = OPT_CPU_DYNAREC;
+   extra_value = dynarec;
+   check(clock_run(&c, NULL, 30, NULL, NULL, &base, &base_turns),
+         "the console runs at its own clock");
+   for (i = 0; i < sizeof(scales) / sizeof(scales[0]); i++)
+   {
+      check(clock_run(&c, scales[i], 30, NULL, NULL, &s, &turns),
+            "the console runs with the CPU above its clock");
+      if (getenv("PM_VERBOSE"))
+         printf("  CPU %s: %lu samples in 240 frames (%lu at its own), "
+               "%u turns (%u)\n", scales[i], s, base, (unsigned)turns,
+               (unsigned)base_turns);
+      /* 240 frames of 737.1375 samples: within one sample */
+      check(s + 1 >= base && s <= base + 1,
+            "a frame holds the console's sound under a CPU overclock");
+      check(turns > base_turns, "and the CPU runs more in it");
+   }
+   {
+      /* A state handed in a frontend's larger buffer (RetroArch's is the
+       * fixed 16 MiB of a non-variable-size core) loads no slower than the
+       * state alone: what follows its last section is not searched for
+       * one a state may not have (the overclock's, the patches') */
+      static uint8_t big[16u << 20];
+      size_t n = 0;
+      clock_t t0, t1, t2;
+      unsigned k;
+      cpu_scale = NULL;
+      opt_value = NULL;
+      if (load(&c, "pm_other.cue"))
+      {
+         n = c.serialize_size();
+         memset(big, 0, sizeof(big));
+         if (n && n <= sizeof(big) && c.serialize(big, n))
+         {
+            /* what the state holds: its header's count of bytes */
+            size_t used = rd32(big, 20);
+            if (!used || used > n)
+               used = n;
+            t0 = clock();
+            for (k = 0; k < 40; k++)
+               c.unserialize(big, used);
+            t1 = clock();
+            for (k = 0; k < 40; k++)
+               c.unserialize(big, sizeof(big));
+            t2 = clock();
+            if (getenv("PM_VERBOSE"))
+               printf("  40 loads: %ld clocks the state alone, %ld in 16 MiB\n",
+                     (long)(t1 - t0), (long)(t2 - t1));
+            check(t2 - t1 < 3 * (t1 - t0) + CLOCKS_PER_SEC / 100,
+                  "a state in a larger buffer loads as fast as the state");
+         }
+         else
+            check(0, "a state is made");
+         unload(&c);
+      }
+   }
+   check(clock_run(&c, "230%", 120, state, &size, &a, &ta)
+         && clock_run(&c, "230%", 77, state, &size, &b, &tb)
+         && a == b && ta == tb,
+         "an overclocked run goes on from its savestate as it went on");
+   if (getenv("PM_VERBOSE"))
+      printf("  from the state: %lu and %lu samples, %u and %u turns\n",
+            a, b, (unsigned)ta, (unsigned)tb);
+   extra_key = extra_value = NULL;
+   return failures != 0;
+}
+
+/* A patch that keeps the console's time (PATCH_MANAGER_STOCK_TIME; the
+ * lane's own patch, of no game): at every setting, on an NTSC and a PAL
+ * console, a program sees the vertical blanks, the horizontal blanks and
+ * the system clock in a field, and the field bit, that it sees with the
+ * patch off, a field holds the console's sound, the core presents the
+ * setting's pictures in the console's fields, and the frontend is told
+ * the setting's rate and the sample rate that plays the console's time at
+ * it (tools/patch_manager/stock_test.S) */
+static const uint32_t stock_program[] = {
+   0x3C081F80u, 0x3C0A8000u, 0xAD001074u, 0x34020100u, 0xAD021114u, 0x34020200u,
+   0xAD021124u, 0x00008025u, 0x00008825u, 0x00009025u, 0x00009825u, 0x0000A025u,
+   0x0000A825u, 0x0000B025u, 0x0000B825u, 0x8D021070u, 0x00000000u, 0x30420001u,
+   0x1040FFFCu, 0x00000000u, 0x8D041110u, 0x8D051120u, 0x8D061814u, 0x2402FFFEu,
+   0xAD021070u, 0x00901023u, 0x3042FFFFu, 0x00808025u, 0x02429021u, 0xAD420404u,
+   0xAD52040Cu, 0x00B11023u, 0x3042FFFFu, 0x00A08825u, 0x02629821u, 0xAD420408u,
+   0xAD530410u, 0x00063342u, 0x30C60001u, 0x10D50002u, 0x00C0A825u, 0x26D60001u,
+   0xAD560414u, 0x8D420420u, 0x00000000u, 0x10400002u, 0x00000000u, 0xAD021814u,
+   0x26940001u, 0x1000FFDDu, 0xAD540400u, 0x00000000u
+};
+
+struct stock_seen
+{
+   double fields;    /* vertical blanks the program counted */
+   double presents;  /* pictures a field */
+   double sound;     /* samples a field */
+   double hblanks;   /* horizontal blanks a field */
+   double eighths;   /* the system clock's eighths a field, 16 bits of them */
+   double flips;     /* changes of the field bit a field */
+   double fps, rate; /* what the frontend was told */
+};
+
+static int stock_run(struct core *c, const char *cue, const char *value,
+      uint32_t gp1, struct stock_seen *seen)
+{
+   const uint8_t *ram;
+   uint8_t *wram;
+   uint32_t v0, h0, e0, x0;
+   unsigned i;
+
+   opt_value = value;
+   if (!load(c, cue))
+      return 0;
+   wram = (uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   ram  = wram;
+   if (!ram)
+      return 0;
+   c->run();
+   wr32(wram, 0x420, gp1);
+   for (i = 0; i < 40; i++)
+      c->run();
+   v0 = rd32(ram, 0x400);
+   h0 = rd32(ram, 0x40C);
+   e0 = rd32(ram, 0x410);
+   x0 = rd32(ram, 0x414);
+   audio_frames = 0;
+   for (i = 0; i < 360; i++)
+      c->run();
+   seen->fields   = (double)(rd32(ram, 0x400) - v0);
+   if (seen->fields < 1.0)
+   {
+      unload(c);
+      return 0;
+   }
+   seen->presents = 360.0 / seen->fields;
+   seen->sound    = (double)audio_frames / seen->fields;
+   seen->hblanks  = (double)(rd32(ram, 0x40C) - h0) / seen->fields;
+   seen->eighths  = (double)(rd32(ram, 0x410) - e0) / seen->fields;
+   seen->flips    = (double)(rd32(ram, 0x414) - x0) / seen->fields;
+   seen->fps      = fps_now;
+   seen->rate     = sample_rate_now;
+   i              = value == NULL || rd32(ram, 0xFF0) == 1;
+   unload(c);
+   return (int)i;
+}
+
+static double stock_abs(double a)
+{
+   return a < 0 ? -a : a;
+}
+
+static void stock_disc(struct core *c, const char *cue, int pal,
+      uint32_t gp1)
+{
+   static const struct
+   {
+      const char *value;
+      double rate;        /* 0: the console's, or twice it */
+      unsigned presents, fields;
+   } ntsc[] = {
+      {"59.83", 0.0, 1, 1}, {"60", 60.0, 1, 1}, {"90", 90.0, 3, 2},
+      {"119.65", 0.0, 2, 1}, {"119.88", 119.88, 2, 1}, {"120", 120.0, 2, 1}
+   }, palv[] = {
+      /* a PAL list's values are the NTSC strings, the PAL rates */
+      {"59.83", 0.0, 1, 1}, {"60", 50.0, 1, 1}, {"90", 75.0, 3, 2},
+      {"119.65", 0.0, 2, 1}, {"119.88", 100.0, 2, 1}, {"120", 100.0, 2, 1}
+   };
+   struct stock_seen off, on;
+   unsigned i, n = pal ? sizeof(palv) / sizeof(palv[0])
+      : sizeof(ntsc) / sizeof(ntsc[0]);
+
+   check(stock_run(c, cue, NULL, gp1, &off) && off.sound > 700.0
+         && stock_abs(off.presents - 1.0) < 0.01
+         && stock_abs(off.rate - 44100.0) < 0.01,
+         "the console's own time is seen with the patch off");
+   if (getenv("PM_VERBOSE"))
+      printf("  off: %.3f Hz %.1f Hz, a field: %.3f pictures, %.2f samples,"
+            " %.3f hblanks, %.2f eighths, %.3f flips\n", off.fps, off.rate,
+            off.presents, off.sound, off.hblanks, off.eighths, off.flips);
+   for (i = 0; i < n; i++)
+   {
+      const char *value = pal ? palv[i].value : ntsc[i].value;
+      const double ratio = pal
+         ? (double)palv[i].presents / palv[i].fields
+         : (double)ntsc[i].presents / ntsc[i].fields;
+      double rate        = pal ? palv[i].rate : ntsc[i].rate;
+      int ok             = stock_run(c, cue, value, gp1, &on);
+
+      if (rate == 0.0)
+         rate = off.fps * ratio;
+      if (getenv("PM_VERBOSE"))
+         printf("  %s: %.3f Hz %.1f Hz, a field: %.3f pictures, %.2f samples,"
+               " %.3f hblanks, %.2f eighths, %.3f flips\n", value, on.fps,
+               on.rate, on.presents, on.sound, on.hblanks, on.eighths,
+               on.flips);
+      check(ok, "the patch goes in");
+      check(stock_abs(on.presents - ratio) < 0.01 * ratio,
+            "the setting's pictures are presented in the console's fields");
+      check(stock_abs(on.sound - off.sound) < 0.002 * off.sound,
+            "a field holds the console's sound at the setting");
+      check(stock_abs(on.hblanks - off.hblanks) < 0.01
+            && stock_abs(on.eighths - off.eighths) < 1.0,
+            "a field has the console's lines and clocks at the setting");
+      check(stock_abs(on.flips - off.flips) < 0.01,
+            "the field bit is the console's at the setting");
+      check(stock_abs(on.fps - rate) < 0.001,
+            "the frontend is told the setting's rate");
+      check(stock_abs(on.rate - 44100.0 * rate / (off.fps * ratio)) < 0.01,
+            "and the sample rate that plays the console's time at it");
+   }
+}
+
+/* What a program sees between its fields is the console's too
+ * (tools/patch_manager/stock_irq_test.S): where the vertical blank's
+ * interrupt comes in the code and at what time, how long the GPU is busy
+ * with a drawing, root counter 0 in four modes, the horizontal blanks,
+ * the system clock and root counter 2's interrupts, field by field, are
+ * at every setting what they are at the console's own rate */
+static const uint32_t stock_irq_program[] = {
+   0x0BF0008Fu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x3C1A1F80u, 0x8F5B1070u, 0x00000000u, 0x337B0001u, 0x13600017u, 0x00000000u,
+   0x3C1B8000u, 0x8F7A0400u, 0x00000000u, 0x275A0001u, 0xAF7A0400u, 0x2F5B0040u,
+   0x1360000Bu, 0x00000000u, 0x001AD140u, 0x3C1B8000u, 0x035BD021u, 0x401B7000u,
+   0x00000000u, 0xAF5B1000u, 0x3C1B1F80u, 0x8F7B1120u, 0x00000000u, 0xAF5B1004u,
+   0x3C1A1F80u, 0x241BFFFEu, 0x10000010u, 0xAF5B1070u, 0x3C1B8000u, 0x8F7A0404u,
+   0x8F7B0408u, 0x275A0001u, 0x337B0010u, 0x13600004u, 0x00000000u, 0x401B7000u,
+   0x00000000u, 0x035BD021u, 0x3C1B8000u, 0xAF7A0404u, 0x3C1A1F80u, 0x341B0001u,
+   0xAF5B1070u, 0x401A7000u, 0x00000000u, 0x03400008u, 0x42000010u, 0x3C081F80u,
+   0x3C0A8000u, 0xAD001814u, 0x3C020800u, 0x34420001u, 0xAD021814u, 0x3C020300u,
+   0xAD021814u, 0x34023000u, 0x8D430408u, 0x00000000u, 0x30630010u, 0x10600002u,
+   0x00000000u, 0x34020030u, 0xAD021128u, 0x34020258u, 0xAD021124u, 0x34020100u,
+   0xAD021114u, 0xAD001070u, 0x34020041u, 0xAD021074u, 0x3C020400u, 0x34420002u,
+   0xAD021814u, 0x3C020765u, 0x34424B21u, 0xAD0210F0u, 0x35442000u, 0x34050040u,
+   0x3C060300u, 0x34072010u, 0x00C71025u, 0xAC820000u, 0x3C020240u, 0x34424040u,
+   0xAC820004u, 0x34020200u, 0xAC820008u, 0x3C020040u, 0x34420040u, 0xAC82000Cu,
+   0x24840010u, 0x24A5FFFFu, 0x14A0FFF3u, 0x24E70010u, 0x3C0203FFu, 0x3442FFFFu,
+   0xAC82FFF0u, 0x3C020040u, 0x34420401u, 0x40826000u, 0x0000B825u, 0x8D450408u,
+   0x00000000u, 0x30A20001u, 0x1040002Bu, 0x00000000u, 0x34020001u, 0xAD022068u,
+   0x30A20002u, 0x10400011u, 0x00000000u, 0x8D021100u, 0x8D021110u, 0x8D021120u,
+   0x95021DAAu, 0x8D021C00u, 0x91021800u, 0x8D021800u, 0x8D021070u, 0x8D021074u,
+   0x8D0210F0u, 0x8D0210F4u, 0x8D021814u, 0x8D021824u, 0x95021044u, 0x95021054u,
+   0x00000000u, 0x30A20008u, 0x10400012u, 0x3C03808Fu, 0x8C620100u, 0x00000000u,
+   0xAC620100u, 0x90620109u, 0x00000000u, 0xA0620109u, 0x9462010Au, 0x00000000u,
+   0xA462010Au, 0x88620113u, 0x98620110u, 0x00000000u, 0x3C03A08Fu, 0x8C620114u,
+   0x00000000u, 0xAC620114u, 0x00000000u, 0xAD002068u, 0x30A20010u, 0x104000C1u,
+   0x00000000u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u, 0x24630001u,
+   0x24630001u, 0x8D420400u, 0x00000000u, 0x1057FF0Bu, 0x00000000u, 0x0040B825u,
+   0x2EE30040u, 0x1060FF07u, 0x00000000u, 0x0017B140u, 0x02CAB021u, 0x32E30003u,
+   0x00031880u, 0x3C04BFC0u, 0x2484080Cu, 0x00832021u, 0x8C830000u, 0x00000000u,
+   0xAD031104u, 0x8D420408u, 0x00001825u, 0x30420004u, 0x1040000Fu, 0x00000000u,
+   0x34022000u, 0xAD0210A0u, 0xAD0010A4u, 0x3C020100u, 0x34420401u, 0xAD0210A8u,
+   0x8D0210A8u, 0x24630001u, 0x00021602u, 0x30420001u, 0x1440FFFBu, 0x00000000u,
+   0x10000010u, 0x00000000u, 0x3C020200u, 0x34420080u, 0xAD021810u, 0xAD001810u,
+   0x3C0200F0u, 0x34420140u, 0xAD021810u, 0x3C020200u, 0x34428000u, 0xAD021810u,
+   0x34020200u, 0xAD021810u, 0x3C020040u, 0x34420040u, 0xAD021810u, 0x8D021814u,
+   0x24630001u, 0x00021682u, 0x30420001u, 0x1040FFFBu, 0x00000000u, 0xAEC31008u,
+   0x8D021100u, 0x00000000u, 0xAEC2100Cu, 0x8D021110u, 0x00000000u, 0xAEC21010u,
+   0x8D021120u, 0x00000000u, 0xAEC21014u, 0x8D420404u, 0x00000000u, 0xAEC21018u,
+   0x8D021814u, 0x00000000u, 0xAEC2101Cu, 0x1000FEC3u, 0x00000000u, 0x00000000u,
+   0x00000100u, 0x00000103u, 0x00000105u
+};
+
+#define STOCK_IRQ_LOG   0x1000u
+#define STOCK_IRQ_BYTES (64u * 32u)
+
+/* (the program's word at 0x408, for the runs that follow) */
+static uint32_t stock_irq_what;
+
+static int stock_irq_run(struct core *c, const char *cue, const char *value,
+      uint8_t *log)
+{
+   const uint8_t *ram;
+   unsigned i;
+   int ok;
+
+   opt_value = value;
+   if (!load(c, cue))
+      return 0;
+   ram = (const uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   if (!ram)
+      return 0;
+   wr32((uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM), 0x408,
+         stock_irq_what);
+   for (i = 0; i < 400 && rd32(ram, 0x400) < 66; i++)
+      c->run();
+   memcpy(log, ram + STOCK_IRQ_LOG, STOCK_IRQ_BYTES);
+   ok = rd32(ram, 0x400) >= 66 && rd32(ram, 0x404) > 60
+      && (!value || rd32(ram, 0xFF0) == 1);
+   unload(c);
+   return ok;
+}
+
+/* The fields of a that are not b's */
+static unsigned stock_irq_differ(const uint8_t *a, const uint8_t *b,
+      const char *value)
+{
+   unsigned f, w, differ = 0;
+
+   for (f = 1; f < 64; f++)
+   {
+      int same = 1;
+      for (w = 0; w < 8; w++)
+         if (rd32(a, 32 * f + 4 * w) != rd32(b, 32 * f + 4 * w))
+            same = 0;
+      if (same)
+         continue;
+      if (getenv("PM_VERBOSE") && differ < 3)
+      {
+         printf("  %s field %u:", value, f);
+         for (w = 0; w < 8; w++)
+            printf(" %08lx/%08lx", (unsigned long)rd32(a, 32 * f + 4 * w),
+                  (unsigned long)rd32(b, 32 * f + 4 * w));
+         printf("\n");
+      }
+      differ++;
+   }
+   if (getenv("PM_VERBOSE"))
+      printf("  %s: %u of 63 fields differ\n", value, differ);
+   return differ;
+}
+
+static void stock_irq_disc(struct core *c, const char *cue, int pal,
+      int exact)
+{
+   static const char *const ntsc[] = { "90", "119.65", "120" };
+   static const char *const palv[] = { "90", "119.65", "120" };
+   static uint8_t off[STOCK_IRQ_BYTES], own[STOCK_IRQ_BYTES];
+   static uint8_t at[STOCK_IRQ_BYTES];
+   unsigned i;
+
+   check(stock_irq_run(c, cue, NULL, off),
+         "the program runs its fields with the patch off");
+   /* a picture a field: the setting whose scan is the console's */
+   check(stock_irq_run(c, cue, "60", own)
+         && (!stock_irq_differ(off, own, "60") || !exact),
+         "a field's interrupts, counters and drawing time are the"
+         " console's with the patch in");
+   for (i = 0; i < 3; i++)
+   {
+      const char *value = pal ? palv[i] : ntsc[i];
+      check(stock_irq_run(c, cue, value, at)
+            && !stock_irq_differ(own, at, value),
+            "and the same at a setting with more pictures than fields");
+   }
+   /* nothing of the game before is left in the core */
+   check(stock_irq_run(c, cue, NULL, at)
+         && !stock_irq_differ(off, at, "off again"),
+         "the patch off again is the console as it was");
+}
+
+/* What free code reads of a device leaves the device where it was
+ * (tools/patch_manager/stock_irq_test.S with the word at 0x408): a run
+ * whose free sections read a register of every device ends, to the byte
+ * of its state, as the run whose sections are empty does - the root
+ * counters, the interrupts' times, the SPU, the CD and the console's RAM
+ * among it */
+static uint8_t *free_read_run(struct core *c, const char *value,
+      uint32_t what, size_t *size)
+{
+   uint8_t *ram, *st = NULL;
+   unsigned i;
+
+   opt_value = value;
+   if (!load(c, "pm_lane.cue"))
+      return NULL;
+   ram = (uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   for (i = 0; ram && i < 150; i++)
+   {
+      if (i == 10)
+         wr32(ram, 0x408, what);
+      if (i == 130)
+         wr32(ram, 0x408, 0);
+      c->run();
+   }
+   if (ram && rd32(ram, 0x400) > 20)
+   {
+      *size = c->serialize_size();
+      st    = (uint8_t *)calloc(1, *size);
+      if (st && !c->serialize(st, *size))
+      {
+         free(st);
+         st = NULL;
+      }
+   }
+   unload(c);
+   return st;
+}
+
+/* The two runs' states the same, or under PM_VERBOSE the sections that
+ * differ */
+static void free_read_same(const uint8_t *empty, size_t empty_size,
+      const uint8_t *read, size_t read_size, const char *what)
+{
+   check(empty && read && empty_size == read_size
+         && !memcmp(empty, read, empty_size), what);
+   if (getenv("PM_VERBOSE") && empty && read && empty_size == read_size)
+   {
+      size_t p = 32;
+      while (p + 36 <= empty_size && empty[p])
+      {
+         const uint32_t n = (uint32_t)empty[p + 32]
+            | ((uint32_t)empty[p + 33] << 8)
+            | ((uint32_t)empty[p + 34] << 16)
+            | ((uint32_t)empty[p + 35] << 24);
+         if (n > empty_size - p - 36)
+            break;
+         if (memcmp(empty + p, read + p, 36 + n))
+            printf("  section %.32s differs\n", (const char *)empty + p);
+         p += 36 + n;
+      }
+   }
+}
+
+static void free_read_test(struct core *c, const char *value)
+{
+   size_t empty_size = 0, read_size = 0;
+   uint8_t *empty = free_read_run(c, value, 1, &empty_size);
+   uint8_t *read  = free_read_run(c, value, 3, &read_size);
+
+   check(empty && read, "the runs with free sections are made");
+   free_read_same(empty, empty_size, read, read_size,
+         "what free code reads of the devices leaves them, the"
+         " interrupts and the console's RAM as they were");
+   free(read);
+   /* and loads and stores of patch memory there: they run no events at
+    * free code's standing time */
+   read = free_read_run(c, value, 9, &read_size);
+   free_read_same(empty, empty_size, read, read_size,
+         "free code's loads and stores of patch memory leave the devices,"
+         " the interrupts and the console's RAM as they were");
+   free(empty);
+   free(read);
+}
+
+/* An entry of a section of the core's savestate (core_pmem's walk): its
+ * value as a little-endian integer of up to 4 bytes, or -1 */
+static int32_t state_int(struct core *c, const char *section,
+      const char *name)
+{
+   size_t size = c->serialize_size(), at = 32;
+   uint8_t *st = (uint8_t *)malloc(size ? size : 1);
+   int32_t v   = -1;
+
+   if (!st || !c->serialize(st, size))
+   {
+      free(st);
+      return -1;
+   }
+   while (at + 36 <= size && v < 0)
+   {
+      uint32_t len = rd32le(st + at + 32);
+      size_t   e   = at + 36, end = at + 36 + len;
+      if (end > size || !st[at])
+         break;
+      if (!strcmp((const char *)st + at, section))
+         while (e < end)
+         {
+            unsigned n     = st[e];
+            uint32_t bytes = rd32le(st + e + 1 + n);
+            if (n == strlen(name) && !memcmp(st + e + 1, name, n)
+                  && bytes >= 1 && bytes <= 4)
+            {
+               uint32_t u = 0;
+               memcpy(&u, st + e + 5 + n, bytes);
+               v = (int32_t)u;
+               break;
+            }
+            e += 5 + n + bytes;
+         }
+      at = end;
+   }
+   free(st);
+   return v;
+}
+
+/* The scan's line where a run ends is the console's own (GPUSTOCK) */
+static int stock_on_scan(struct core *c)
+{
+   const int32_t scan  = state_int(c, "GPU", "scanline");
+   const int32_t stock = state_int(c, "GPUSTOCK", "scanline");
+   return scan >= 0 && scan == stock;
+}
+
+/* Run at more pictures than fields to a run end in the middle of the
+ * console's field (the scan's line not the console's there) */
+static int stock_mid_field(struct core *c, const char *cue,
+      const char *more)
+{
+   unsigned i;
+
+   opt_value = more;
+   if (!load(c, cue))
+      return 0;
+   for (i = 0; i < 10; i++)
+      c->run();
+   for (i = 0; i < 8; i++)
+   {
+      if (!stock_on_scan(c))
+         return 1;
+      c->run();
+   }
+   unload(c);
+   return 0;
+}
+
+/* A state made at a run end in the middle of the console's field, loaded
+ * at the setting of a picture a field, and that setting chosen there: from
+ * the second run on each ends where the console's field does (settings
+ * whose scan is the console's rate times its presents a field: one of a
+ * rate of its own, as 60 Hz, has no such grid) */
+static void stock_reanchor(struct core *c, const char *cue)
+{
+   const char *more = "119.65";
+   const char *own  = "59.83";
+   size_t size;
+   uint8_t *st = NULL;
+   unsigned i;
+   int on = 1;
+
+   if (stock_mid_field(c, cue, more))
+   {
+      size = c->serialize_size();
+      st   = (uint8_t *)malloc(size ? size : 1);
+      if (st && !c->serialize(st, size))
+      {
+         free(st);
+         st = NULL;
+      }
+      unload(c);
+   }
+   check(st != NULL, "a state is made at a run end in the middle of a field");
+   opt_value = own;
+   if (st && load(c, cue))
+   {
+      c->run();
+      check(c->unserialize(st, size), "and loads at a picture a field");
+      c->run();
+      for (i = 0; i < 4; i++)
+      {
+         c->run();
+         on &= stock_on_scan(c);
+      }
+      check(on, "its runs end where the console's field does");
+      unload(c);
+   }
+   free(st);
+   on = 1;
+   if (stock_mid_field(c, cue, more))
+   {
+      opt_value   = own;
+      opt_updated = true;
+      c->run();
+      for (i = 0; i < 4; i++)
+      {
+         c->run();
+         on &= stock_on_scan(c);
+      }
+      unload(c);
+   }
+   else
+      on = 0;
+   check(on, "and so with that setting chosen at such a run end");
+   opt_value = NULL;
+}
+
+static int stock_mode(const char *core_path, const char *dynarec)
+{
+   core_handle_t h = CORE_OPEN(core_path);
+   struct core c;
+
+   if (!h || !core_syms(h, &c))
+   {
+      printf("FAIL: cannot open %s\n", core_path);
+      return 1;
+   }
+   if (!write_bios(stock_program,
+            sizeof(stock_program) / sizeof(stock_program[0]))
+         /* (a PAL console's image too) */
+         || !write_bios_as("scph5502.bin", stock_program,
+            sizeof(stock_program) / sizeof(stock_program[0]))
+         || !write_disc("pm_lane", "cdrom:SLUS_Z00.0Z;1")
+         || !write_disc("pm_lane_pal", "cdrom:SLES_Z00.0Z;1"))
+   {
+      printf("FAIL: cannot write the BIOS or the discs\n");
+      return 1;
+   }
+   extra_key   = OPT_CPU_DYNAREC;
+   extra_value = dynarec;
+   opt_key     = OPT_LANE_TIME;
+   /* progressive, then interlaced: the fields alternate */
+   stock_disc(&c, "pm_lane.cue", 0, 0);
+   stock_disc(&c, "pm_lane.cue", 0, 0x08000024u);
+   stock_disc(&c, "pm_lane_pal.cue", 1, 0x08000008u);
+   stock_disc(&c, "pm_lane_pal.cue", 1, 0x0800002Cu);
+   if (!write_bios(stock_irq_program,
+            sizeof(stock_irq_program) / sizeof(stock_irq_program[0]))
+         || !write_bios_as("scph5502.bin", stock_irq_program,
+            sizeof(stock_irq_program) / sizeof(stock_irq_program[0])))
+   {
+      printf("FAIL: cannot write the BIOS\n");
+      return 1;
+   }
+   /* (a dynarec takes an interrupt where it next stops for an event,
+    * and with the console's time kept the GPU's event is never virtual:
+    * against the patch off only the interpreter is held to the cycle) */
+   /* (free code reads the devices only with a setting on: with the lane's
+    * time option off the console's own paths run and no free section is
+    * open) */
+   free_read_test(&c, "120");
+   stock_reanchor(&c, "pm_lane.cue");
+   stock_reanchor(&c, "pm_lane_pal.cue");
+   stock_irq_disc(&c, "pm_lane.cue", 0, !strcmp(dynarec, "disabled"));
+   stock_irq_disc(&c, "pm_lane_pal.cue", 1, !strcmp(dynarec, "disabled"));
+   /* and with the drawing sent as a linked list by DMA */
+   stock_irq_what = 4;
+   stock_irq_disc(&c, "pm_lane.cue", 0, !strcmp(dynarec, "disabled"));
+   stock_irq_what = 0;
+   /* and with root counter 2's interrupt every 384 clocks and a long
+    * block in the wait: the console's frame end, found by a device's
+    * read, stops the processor at once, and a vertical blank in a line no
+    * other event comes near is taken at its time with the patch off too.
+    * A dynarec takes an interrupt where the console's GPU event and the
+    * scan's line end are both passed, and only stops at once for a
+    * device's access that reaches an event of the console's */
+   stock_irq_what = 16;
+   stock_irq_disc(&c, "pm_lane.cue", 0, !strcmp(dynarec, "disabled"));
+   stock_irq_disc(&c, "pm_lane_pal.cue", 1, !strcmp(dynarec, "disabled"));
+   stock_irq_what = 0;
+   extra_key = extra_value = NULL;
+   opt_key   = NULL;
+   write_bios(idle_loop, sizeof(idle_loop) / sizeof(idle_loop[0]));
+   return failures != 0;
+}
+
+/* Pictures a patch has the core present (PATCH_MANAGER_PICTURE_PORT; the
+ * lane's own patch, of no game; tools/patch_manager/picture_test.S): a
+ * program draws three pictures in a free section, each in the buffer the
+ * display does not show, and schedules them. The pictures the frontend
+ * gets at those presents are the three, in order, and the display's own
+ * at the others; VRAM, the GPU's state and the console's RAM are then
+ * what they are in a run that drew none, to the bit, also with writes
+ * outside the pictures' rectangle; a picture not shown leaves nothing; a
+ * state saved with pictures scheduled shows them after its load, in the
+ * run that made it and, at the console's resolution, in another; where
+ * its pictures cannot be brought back the picture shown last is. */
+static const uint32_t picture_program[] = {
+   0x10000011u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x3C081F80u, 0x3C0A8000u, 0x3C0B8080u, 0xAD001074u, 0xAD001124u, 0xAD001814u,
+   0x3C020800u, 0x34420001u, 0xAD021814u, 0x3C020500u, 0xAD021814u, 0x3C0206C6u,
+   0x34420260u, 0xAD021814u, 0x3C020704u, 0x34420010u, 0xAD021814u, 0x3C020300u,
+   0xAD021814u, 0x3C02E100u, 0xAD021810u, 0x3C02E300u, 0xAD021810u, 0x3C02E403u,
+   0x3442BD3Fu, 0xAD021810u, 0x3C02E500u, 0xAD021810u, 0x3C020200u, 0x34420080u,
+   0xAD021810u, 0xAD001810u, 0x3C1600F0u, 0x36D60140u, 0xAD161810u, 0x3C020200u,
+   0x34428000u, 0xAD021810u, 0x3C1700F0u, 0xAD171810u, 0xAD161810u, 0x0000C025u,
+   0x8D021070u, 0x00000000u, 0x30420001u, 0x1040FFFCu, 0x00000000u, 0x2402FFFEu,
+   0xAD021070u, 0x27180001u, 0xAD580400u, 0x3C020800u, 0x34420001u, 0xAD021814u,
+   0x8D500420u, 0x00000000u, 0x16000013u, 0x00000000u, 0x3C05BFC0u, 0x34A50008u,
+   0x34060004u, 0x8CA20000u, 0x00000000u, 0x14580007u, 0x00000000u, 0x8CB00004u,
+   0x8CA20008u, 0x8CA3000Cu, 0xAD420428u, 0x10000006u, 0xAD430430u, 0x24C6FFFFu,
+   0x14C0FFF4u, 0x24A50010u, 0x1000FFDFu, 0x00000000u, 0xAD400420u, 0x3C1700F0u,
+   0x3C030500u, 0x32020200u, 0x10400002u, 0x00000000u, 0x0000B825u, 0x32020280u,
+   0x10400003u, 0x00000000u, 0x3C030503u, 0x3463C000u, 0x32020800u, 0x10400005u,
+   0x00000000u, 0x3C1700F4u, 0x36F70010u, 0x3C030503u, 0x3463D010u, 0xAD031814u,
+   0x8D42042Cu, 0x00000000u, 0x1440FFFFu, 0x2442FFFFu, 0x32020080u, 0x10400006u,
+   0x00000000u, 0x8D450430u, 0x0FF00135u, 0x340600F0u, 0x100000B3u, 0x00000000u,
+   0x3C028000u, 0xAD021810u, 0x24020280u, 0xAD021810u, 0x3C020100u, 0x34420280u,
+   0xAD021810u, 0x3C020080u, 0x34420100u, 0xAD021810u, 0x3C020211u, 0x34422233u,
+   0xAD021810u, 0x240202C0u, 0xAD021810u, 0x3C030010u, 0x34630010u, 0xAD031810u,
+   0x3C020244u, 0x34425566u, 0xAD021810u, 0x240202D0u, 0xAD021810u, 0xAD031810u,
+   0x8D111120u, 0x34020002u, 0xAD022068u, 0x25640100u, 0x0000A025u, 0x0000A825u,
+   0x0000C825u, 0x00007825u, 0x00007025u, 0x32020010u, 0x10400006u, 0x00000000u,
+   0x34020004u, 0xAD620100u, 0x34020001u, 0xAD620104u, 0xAD042064u, 0x8D122064u,
+   0x32020001u, 0x10400073u, 0x00000000u, 0x34020001u, 0xAD620100u, 0x340203E8u,
+   0xAD620104u, 0x3C02000Au, 0x34420064u, 0xAD620108u, 0x34020007u, 0xAD62010Cu,
+   0xAD042064u, 0x8D6F010Cu, 0x8D4D0434u, 0x00000000u, 0x15A00002u, 0x00000000u,
+   0x340D0003u, 0x00009825u, 0x00131A00u, 0x34630001u, 0xAD630100u, 0xAD770104u,
+   0xAD760108u, 0xAD60010Cu, 0x32020008u, 0x14400002u, 0x00000000u, 0xAD042064u,
+   0x8D62010Cu, 0x0014A040u, 0x0282A025u, 0x32020400u, 0x14400046u, 0x00000000u,
+   0x02602825u, 0x0FF00135u, 0x00173402u, 0x32020002u, 0x1040002Au, 0x00000000u,
+   0x3C0202FFu, 0x3442FFFFu, 0xAD021810u, 0x34020200u, 0xAD021810u, 0x3C030010u,
+   0x34630010u, 0xAD031810u, 0x3C02A000u, 0xAD021810u, 0x34020210u, 0xAD021810u,
+   0x3C020001u, 0x34420002u, 0xAD021810u, 0x3C027FFFu, 0x34427FFFu, 0xAD021810u,
+   0x3C028000u, 0xAD021810u, 0xAD001810u, 0x34020220u, 0xAD021810u, 0xAD031810u,
+   0x3C02E300u, 0x34420230u, 0xAD021810u, 0x3C02E400u, 0x34423E3Fu, 0xAD021810u,
+   0x3C0260FFu, 0x3442FFFFu, 0xAD021810u, 0x34020230u, 0xAD021810u, 0xAD031810u,
+   0x3C02E300u, 0xAD021810u, 0x3C02E403u, 0x3442BD3Fu, 0xAD021810u, 0x32020004u,
+   0x10400003u, 0x00000000u, 0x16600012u, 0x00000000u, 0x00131A00u, 0x34630002u,
+   0xAD630100u, 0x8D420428u, 0x3C0300FFu, 0x3463FFFFu, 0x02431824u, 0x00621821u,
+   0x00731821u, 0xAD63010Cu, 0x32020008u, 0x14400002u, 0x00000000u, 0xAD042064u,
+   0x8D62010Cu, 0x0015A840u, 0x02A2A825u, 0x26730001u, 0x026D102Au, 0x1440FFA8u,
+   0x00000000u, 0x32020100u, 0x10400006u, 0x00000000u, 0x34020103u, 0xAD620100u,
+   0xAD60010Cu, 0xAD042064u, 0x8D6E010Cu, 0x32020010u, 0x10400006u, 0x00000000u,
+   0x34020004u, 0xAD620100u, 0xAD600104u, 0xAD042064u, 0x8D79010Cu, 0xAD002068u,
+   0x8D021120u, 0xAD520440u, 0x00511023u, 0x3042FFFFu, 0xAD420454u, 0xAD540444u,
+   0xAD550448u, 0xAD4F044Cu, 0xAD590450u, 0xAD4E0458u, 0x8D420424u, 0x00000000u,
+   0x24420001u, 0x1000FF08u, 0xAD420424u, 0x000512C0u, 0x3C0302F8u, 0x00431025u,
+   0xAD021810u, 0xAD171810u, 0xAD161810u, 0x320200C0u, 0x10400057u, 0x00000000u,
+   0x00061280u, 0x3C03E300u, 0x00621825u, 0xAD031810u, 0x24C300EFu, 0x00031A80u,
+   0x3463013Fu, 0x3C01E400u, 0x00611825u, 0xAD031810u, 0x000612C0u, 0x3C03E500u,
+   0x00621825u, 0xAD031810u, 0x3C023000u, 0x344200FFu, 0xAD021810u, 0x00051900u,
+   0x24630014u, 0x3C010014u, 0x00611825u, 0xAD031810u, 0x3402FF00u, 0xAD021810u,
+   0x00051D00u, 0x3C01003Cu, 0x3421012Cu, 0x00611821u, 0xAD031810u, 0x3C0200FFu,
+   0xAD021810u, 0x3C0200DCu, 0x34420064u, 0xAD021810u, 0x32021000u, 0x1040001Eu,
+   0x00000000u, 0x3C02E100u, 0x34420020u, 0xAD021810u, 0x241A0400u, 0x8D021814u,
+   0x3C030400u, 0x00431024u, 0x1040FFFCu, 0x00000000u, 0x3C026240u, 0x34424040u,
+   0xAD021810u, 0x001A1880u, 0x007A1821u, 0x306300FFu, 0x001AD840u, 0x037AD821u,
+   0x337B007Fu, 0x001BDC00u, 0x007B1825u, 0xAD031810u, 0x3C020010u, 0x34420010u,
+   0xAD021810u, 0x275AFFFFu, 0x1740FFEAu, 0x00000000u, 0x3C02E100u, 0xAD021810u,
+   0x3C02E403u, 0x3442BD3Fu, 0xAD021810u, 0x3C02E300u, 0xAD021810u, 0x3C02E500u,
+   0xAD021810u, 0x3C028000u, 0xAD021810u, 0x24C3005Au, 0x00031C00u, 0x34630082u,
+   0xAD031810u, 0x24C30096u, 0x00031C00u, 0x346300FAu, 0xAD031810u, 0x3C020010u,
+   0x34420010u, 0xAD021810u, 0x03E00008u, 0x00000000u, 0x00000000u, 0x00000000u
+};
+
+#define PIC_RED   0x00800000u
+#define PIC_GREEN 0x00008000u
+#define PIC_SLOT(k) (0x000000F8u | ((uint32_t)(k) << 11))
+#define PIC_MANY  16
+
+struct pic_run
+{
+   struct core *c;
+   uint8_t *ram;
+   /* the run's number of the frame last run, and the present it showed
+    * once the port's count is known */
+   long run, present0;
+   int known;
+};
+
+static void pic_frame(struct pic_run *r)
+{
+   pic_colour = PIC_NONE;
+   pic_pixels = 0;
+   r->c->run();
+   r->run++;
+}
+
+/* The present the frame last run showed */
+static uint32_t pic_present(const struct pic_run *r)
+{
+   return (uint32_t)(r->present0 + r->run) & 0xFFFFFFu;
+}
+
+/* Has the program do what (picture_test.S) with the pictures lead
+ * presents on and its work delay turns of a loop into the frame, and runs
+ * until it has: nonzero then, the port's read at 0x440 */
+static int pic_do(struct pic_run *r, uint32_t what, uint32_t lead,
+      uint32_t delay)
+{
+   const uint32_t done = rd32(r->ram, 0x424);
+   unsigned i;
+
+   wr32(r->ram, 0x428, lead);
+   wr32(r->ram, 0x42C, delay);
+   wr32(r->ram, 0x420, what);
+   for (i = 0; i < 8; i++)
+   {
+      pic_frame(r);
+      if (rd32(r->ram, 0x424) != done)
+      {
+         if (!r->known)
+         {
+            r->present0 = (long)(rd32(r->ram, 0x440) & 0xFFFFFFu) - r->run;
+            r->known    = 1;
+         }
+         return 1;
+      }
+   }
+   return 0;
+}
+
+static int pic_start(struct pic_run *r, struct core *c)
+{
+   unsigned i;
+
+   memset(r, 0, sizeof(*r));
+   r->c = c;
+   if (!load(c, "pm_lane.cue"))
+      return 0;
+   r->ram = (uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   if (!r->ram)
+      return 0;
+   /* (past the frames the core takes to know the display's mode) */
+   for (i = 0; i < 60; i++)
+      pic_frame(r);
+   return 1;
+}
+
+/* A section of a state: its bytes and their count, NULL for none */
+static const uint8_t *state_section(const uint8_t *st, size_t size,
+      const char *name, uint32_t *bytes)
+{
+   size_t p = 32;
+   while (p + 36 <= size && st[p])
+   {
+      const uint32_t n = (uint32_t)st[p + 32] | ((uint32_t)st[p + 33] << 8)
+         | ((uint32_t)st[p + 34] << 16) | ((uint32_t)st[p + 35] << 24);
+      if (n > size - p - 36)
+         break;
+      if (!strncmp((const char *)st + p, name, 32))
+      {
+         *bytes = n;
+         return st + p + 36;
+      }
+      p += 36 + n;
+   }
+   *bytes = 0;
+   return NULL;
+}
+
+/* The frames from the one after the program's work to the last picture's
+ * and two more: each the picture scheduled for its present, the display's
+ * own (of the colour own) at the others. shown: a bit for each of the
+ * three pictures that is scheduled, the first lowest */
+static int pic_frames_of(struct pic_run *r, uint32_t first, unsigned shown,
+      unsigned long full, int first_done, uint32_t own)
+{
+   int ok = 1;
+   unsigned i;
+
+   for (i = 0; i < 8; i++)
+   {
+      uint32_t p, want = own;
+      if (i || !first_done)
+         pic_frame(r);
+      p = (pic_present(r) - first) & 0xFFFFFFu;
+      if (p < 3 && ((shown >> p) & 1))
+         want = PIC_SLOT(p);
+      if (pic_colour != want || pic_pixels != full)
+      {
+         if (getenv("PM_VERBOSE"))
+            printf("  present %lu (picture %ld): %08lx x %lu, not %08lx x"
+                  " %lu\n", (unsigned long)pic_present(r), (long)p,
+                  (unsigned long)pic_colour, pic_pixels,
+                  (unsigned long)want, full);
+         ok = 0;
+      }
+   }
+   return ok;
+}
+
+/* The frames after the state of pic_frames' sixteen-picture run: the
+ * pictures from the seventh on at their presents, the display's own
+ * after them */
+static int pic_many(struct pic_run *r, uint32_t first, unsigned long full)
+{
+   int ok = 1;
+   unsigned i;
+
+   for (i = 0; i < PIC_MANY - 6 + 2; i++)
+   {
+      const uint32_t p = (pic_present(r) + 1 - first) & 0xFFFFFFu;
+      uint32_t want    = p < PIC_MANY ? PIC_SLOT(p) : PIC_RED;
+      pic_frame(r);
+      if (pic_colour != want || pic_pixels != full)
+      {
+         if (getenv("PM_VERBOSE"))
+            printf("  present %lu: %08lx x %lu, not %08lx\n",
+                  (unsigned long)pic_present(r), (unsigned long)pic_colour,
+                  pic_pixels, (unsigned long)want);
+         ok = 0;
+      }
+   }
+   return ok;
+}
+
+/* (the first shown pictures of the three, on the red display) */
+static int pic_frames(struct pic_run *r, uint32_t first, unsigned shown,
+      unsigned long full, int first_done)
+{
+   return pic_frames_of(r, first, (1u << shown) - 1, full, first_done,
+         PIC_RED);
+}
+
+/* One run of the program doing first, then, if not 0, mid, and then what,
+ * then twenty frames: the state at the end, malloc'd, and what the
+ * program left */
+static uint8_t *pic_state_after2(struct core *c, uint32_t first,
+      uint32_t mid, uint32_t what, size_t *size, uint32_t *res)
+{
+   struct pic_run r;
+   uint8_t *st = NULL;
+   unsigned i;
+
+   if (!pic_start(&r, c))
+      return NULL;
+   if (pic_do(&r, first, 0, 0) && (!mid || pic_do(&r, mid, 0, 0))
+         && pic_do(&r, what, 1, 0))
+   {
+      for (i = 0; i < 20; i++)
+         pic_frame(&r);
+      for (i = 0; i < 6; i++)
+         res[i] = rd32(r.ram, 0x440 + 4 * i);
+      *size = c->serialize_size();
+      st    = (uint8_t *)calloc(1, *size);
+      if (st && !c->serialize(st, *size))
+      {
+         free(st);
+         st = NULL;
+      }
+      if (st)
+      {
+         /* the console's RAM beside it, less what the program keeps of
+          * its own work */
+         uint8_t *both = (uint8_t *)realloc(st, *size + RAM_SIZE);
+         if (both)
+         {
+            st = both;
+            memcpy(st + *size, r.ram, RAM_SIZE);
+            memset(st + *size + 0x400, 0, 0x100);
+         }
+      }
+   }
+   unload(c);
+   return st;
+}
+
+static uint8_t *pic_state_after(struct core *c, uint32_t what,
+      size_t *size, uint32_t *res)
+{
+   return pic_state_after2(c, 0x20, 0, what, size, res);
+}
+
+static int pic_same(const uint8_t *a, size_t an, const uint8_t *b,
+      size_t bn, const char *name)
+{
+   uint32_t na, nb;
+   const uint8_t *sa = state_section(a, an, name, &na);
+   const uint8_t *sb = state_section(b, bn, name, &nb);
+   return sa && sb && na == nb && !memcmp(sa, sb, na);
+}
+
+static void picture_test(struct core *c, const char *scale,
+      const char *thread)
+{
+   struct pic_run r;
+   uint8_t *st = NULL, *plain, *drawn;
+   size_t st_size = 0, plain_size = 0, drawn_size = 0;
+   uint32_t res[6], res2[6], first;
+   unsigned long full;
+   const int native = !strcmp(scale, "1x(native)");
+   int ok;
+   unsigned i;
+
+   pic_opt_key[1]   = OPT_INTERNAL_RES;
+   pic_opt_value[1] = scale;
+   pic_opt_key[2]   = OPT_GPU_THREAD;
+   pic_opt_value[2] = thread;
+   pic_opt_key[3]   = OPT_FRAME_DUPING;
+   pic_opt_value[3] = "disabled";
+   can_dupe         = 0;
+
+   /* the pictures at their presents, a present ahead */
+   check(pic_start(&r, c), "the core loads the lane's disc");
+   pic_frame(&r);
+   full = pic_pixels;
+   check(pic_colour == PIC_RED && full > 0,
+         "the display's own picture is shown");
+   check(pic_do(&r, 0x20, 0, 0), "the program reads the port");
+   ok = pic_do(&r, 0x11, 1, 0);
+   check(ok && rd32(r.ram, 0x444) == 7 && rd32(r.ram, 0x448) == 7,
+         "three pictures are drawn and scheduled");
+   check(rd32(r.ram, 0x44C) == 0,
+         "a rectangle that leaves VRAM is refused");
+   check((rd32(r.ram, 0x440) >> 24) == 0x12,
+         "the port reads the setting's presents and fields");
+   first = (rd32(r.ram, 0x440) + 1) & 0xFFFFFFu;
+   check(((pic_present(&r) - rd32(r.ram, 0x440)) & 0xFFFFFFu) == 0,
+         "the port's count is the present of the frame run");
+   check(pic_frames(&r, first, 3, full, 0),
+         "the pictures presented are the slots at their presents, in order");
+   check((rd32(r.ram, 0x450) & 0xFFFF) == 0,
+         "VRAM after each picture is VRAM before it (checking mode)");
+   /* for the frame being run, with the work done late in it */
+   ok    = pic_do(&r, 0x01, 0, 60000);
+   first = rd32(r.ram, 0x440) & 0xFFFFFFu;
+   check(ok && pic_frames(&r, first, 3, full, 1),
+         "a picture for the frame being scanned out is shown in it");
+   /* a state with pictures scheduled */
+   ok    = pic_do(&r, 0x01, 3, 0);
+   first = (rd32(r.ram, 0x440) + 3) & 0xFFFFFFu;
+   pic_frame(&r);
+   st_size = c->serialize_size();
+   st      = (uint8_t *)calloc(1, st_size);
+   check(ok && st && c->serialize(st, st_size),
+         "a state is saved with pictures scheduled");
+   {
+      const long run = r.run;
+      check(pic_frames(&r, first, 3, full, 0), "they are shown after it");
+      check(st && c->unserialize(st, st_size), "the state loads");
+      r.run = run;
+      check(pic_frames(&r, first, 3, full, 0),
+            "and they are shown again after its load");
+      unload(c);
+      /* another run of the core: the state's own pixels at the console's
+       * resolution, the picture shown last above it */
+      check(pic_start(&r, c) && st && c->unserialize(st, st_size),
+            "the state loads in another run of the core");
+      r.present0 = (long)((first - 2) & 0xFFFFFFu) - r.run;
+      check(pic_frames(&r, first, native ? 3 : 0, full, 0), native
+            ? "which shows the pictures from the state's pixels"
+            : "which repeats the picture shown last for those it has not");
+      unload(c);
+   }
+   free(st);
+
+   /* a frontend that repeats frames gets each picture as a new one */
+   pic_opt_value[3] = "enabled";
+   can_dupe         = 1;
+   check(pic_start(&r, c) && pic_do(&r, 0x20, 0, 0),
+         "the core loads with frame duping");
+   for (i = 0; i < 4; i++)
+      pic_frame(&r);
+   check(pic_colour == PIC_NONE, "an unchanged display is repeated");
+   ok    = pic_do(&r, 0x01, 1, 0);
+   first = (rd32(r.ram, 0x440) + 1) & 0xFFFFFFu;
+   for (i = 0; i < 3; i++)
+   {
+      pic_frame(&r);
+      ok = ok && pic_colour == PIC_SLOT((pic_present(&r) - first) & 3)
+         && pic_pixels == full;
+   }
+   check(ok, "each picture is a new frame for it");
+   pic_frame(&r);
+   check(pic_colour == PIC_RED && pic_pixels == full,
+         "and so is the display's own after them");
+   pic_frame(&r);
+   pic_frame(&r);
+   check(pic_colour == PIC_NONE, "which is then repeated again");
+   unload(c);
+   pic_opt_value[3] = "disabled";
+   can_dupe         = 0;
+
+   /* a slot dropped is not shown; a picture is the one the game's own
+    * drawing of it makes, pixel for pixel; the display's place in VRAM is
+    * where a picture is shown, wherever it was drawn */
+   check(pic_start(&r, c) && pic_do(&r, 0x20, 0, 0),
+         "the core loads for the pictures' pixels");
+   pic_frame(&r);
+   ok    = pic_do(&r, 0x111, 1, 0);
+   first = (rd32(r.ram, 0x440) + 1) & 0xFFFFFFu;
+   check(ok && rd32(r.ram, 0x458) == 1
+         && pic_frames_of(&r, first, 5, full, 0, PIC_RED)
+         && (rd32(r.ram, 0x450) & 0xFFFF) == 0,
+         "a slot dropped is not shown, the others are");
+   {
+      uint32_t slot[3], own[3], red;
+      pic_frame(&r);
+      red   = pic_hash;
+      ok    = pic_do(&r, 0x51, 1, 0);
+      first = (rd32(r.ram, 0x440) + 1) & 0xFFFFFFu;
+      for (i = 0; i < 3; i++)
+         slot[i] = red;
+      for (i = 0; i < 6; i++)
+      {
+         const uint32_t p = (pic_present(&r) - first) & 0xFFFFFFu;
+         if (p < 3)
+            slot[p] = pic_hash;
+         pic_frame(&r);
+      }
+      check(ok && pic_hash == red && slot[0] != red && slot[1] != red
+            && slot[2] != red && slot[0] != slot[1] && slot[1] != slot[2]
+            && slot[0] != slot[2] && (rd32(r.ram, 0x450) & 0xFFFF) == 0,
+            "three pictures with a shaded triangle are shown");
+      for (i = 0; i < 3; i++)
+      {
+         wr32(r.ram, 0x430, i);
+         ok = pic_do(&r, 0x80, 0, 0) && ok;
+         pic_frame(&r);
+         pic_frame(&r);
+         own[i] = pic_hash;
+      }
+      check(ok && own[0] == slot[0] && own[1] == slot[1]
+            && own[2] == slot[2],
+            "each is the picture the game's own drawing of it shows");
+   }
+   unload(c);
+   /* semi-transparent rectangles over the fill and the triangle, many of
+    * them: the picture shown is the game's own drawing of it, and VRAM is
+    * as it was (a picture's commands are the picture's, whatever the GPU
+    * thread has read of them) */
+   check(pic_start(&r, c) && pic_do(&r, 0x20, 0, 0),
+         "the core loads for blended rectangles");
+   {
+      uint32_t slot[3], own[3], red;
+      unsigned j;
+      pic_frame(&r);
+      red   = pic_hash;
+      ok    = pic_do(&r, 0x1051, 1, 0);
+      first = (rd32(r.ram, 0x440) + 1) & 0xFFFFFFu;
+      for (i = 0; i < 3; i++)
+         slot[i] = red;
+      for (i = 0; i < 6; i++)
+      {
+         const uint32_t p = (pic_present(&r) - first) & 0xFFFFFFu;
+         if (p < 3)
+            slot[p] = pic_hash;
+         pic_frame(&r);
+      }
+      check(ok && pic_hash == red && slot[0] != red && slot[1] != red
+            && slot[2] != red && (rd32(r.ram, 0x450) & 0xFFFF) == 0,
+            "three pictures with blended rectangles are shown, VRAM as it was");
+      for (i = 0; i < 3; i++)
+      {
+         wr32(r.ram, 0x430, i);
+         ok = pic_do(&r, 0x1080, 0, 0) && ok;
+         /* (the game's lane takes its time over a thousand rectangles) */
+         for (j = 0; j < 12; j++)
+            pic_frame(&r);
+         own[i] = pic_hash;
+      }
+      check(ok && own[0] == slot[0] && own[1] == slot[1]
+            && own[2] == slot[2],
+            "each is the picture the game's own drawing of it shows");
+   }
+   unload(c);
+   /* a rectangle that is not on whole tiles of the overlay */
+   check(pic_start(&r, c) && pic_do(&r, 0x820, 0, 0),
+         "the core loads for a rectangle off the overlay's tiles");
+   ok    = pic_do(&r, 0x811, 1, 0);
+   first = (rd32(r.ram, 0x440) + 1) & 0xFFFFFFu;
+   for (i = 0; i < 3; i++)
+   {
+      pic_frame(&r);
+      ok = ok && pic_colour == PIC_SLOT((pic_present(&r) - first) & 3)
+         && pic_pixels == full;
+   }
+   check(ok && rd32(r.ram, 0x444) == 7 && rd32(r.ram, 0x448) == 7
+         && (rd32(r.ram, 0x450) & 0xFFFF) == 0,
+         "its pictures are shown whole and VRAM is as it was");
+   unload(c);
+   check(pic_start(&r, c) && pic_do(&r, 0x220, 0, 0),
+         "the core loads for a display elsewhere in VRAM");
+   for (i = 0; i < 4; i++)
+      pic_frame(&r);
+   check(pic_colour == PIC_GREEN && pic_pixels == full,
+         "the display is the other buffer");
+   ok    = pic_do(&r, 0x211, 1, 0);
+   first = (rd32(r.ram, 0x440) + 1) & 0xFFFFFFu;
+   check(ok && rd32(r.ram, 0x444) == 7 && rd32(r.ram, 0x448) == 7
+         && pic_frames_of(&r, first, 7, full, 0, PIC_GREEN)
+         && (rd32(r.ram, 0x450) & 0xFFFF) == 0,
+         "pictures drawn in the first buffer are shown at the display's");
+   unload(c);
+
+   /* every slot at once: sixteen pictures, at sixteen presents in a row,
+    * also after a state saved with ten of them still to come is loaded,
+    * in this run and in another */
+   check(pic_start(&r, c) && pic_do(&r, 0x20, 0, 0),
+         "the core loads for sixteen pictures");
+   wr32(r.ram, 0x434, PIC_MANY);
+   ok    = pic_do(&r, 0x01, 1, 0);
+   first = (rd32(r.ram, 0x440) + 1) & 0xFFFFFFu;
+   check(ok && rd32(r.ram, 0x444) == 0xFFFF && rd32(r.ram, 0x448) == 0xFFFF,
+         "sixteen pictures are drawn and scheduled");
+   for (i = 0; i < 6; i++)
+      pic_frame(&r);
+   st_size = c->serialize_size();
+   st      = (uint8_t *)calloc(1, st_size);
+   check(st && c->serialize(st, st_size),
+         "a state is saved with ten of them to come");
+   {
+      const long run = r.run;
+      ok = pic_many(&r, first, full);
+      check(st && c->unserialize(st, st_size), "the state loads");
+      r.run = run;
+      check(ok && pic_many(&r, first, full),
+            "all sixteen are shown, in order, and after the load");
+      unload(c);
+      check(pic_start(&r, c) && st && c->unserialize(st, st_size),
+            "the state loads in another run of the core");
+      r.present0 = (long)((first + 5) & 0xFFFFFFu) - r.run;
+      check(native ? pic_many(&r, first, full) : 1,
+            "which shows the ten from the state's pixels");
+   }
+   free(st);
+   st = NULL;
+   wr32(r.ram, 0x434, 0);
+   unload(c);
+
+   /* nothing of the pictures is left in the console */
+   plain = pic_state_after(c, 0x20, &plain_size, res);
+   drawn = pic_state_after(c, 0x03, &drawn_size, res2);
+   check(plain && drawn && res2[1] == 7 && res2[2] == 7,
+         "the runs to compare are made");
+   if (plain && drawn)
+   {
+      check(pic_same(plain, plain_size, drawn, drawn_size, "GPU"),
+            "VRAM and the GPU's state are those of a run without pictures");
+      check(!memcmp(plain + plain_size, drawn + drawn_size, RAM_SIZE),
+            "and so is the console's RAM");
+      check(res[5] == res2[5],
+            "and the time the game's work took");
+   }
+   free(drawn);
+   drawn = pic_state_after(c, 0x07, &drawn_size, res2);
+   check(plain && drawn && res2[1] == 7 && res2[2] == 1
+         && pic_same(plain, plain_size, drawn, drawn_size, "GPU"),
+         "a picture not shown leaves VRAM as it was");
+   free(drawn);
+   free(plain);
+   /* a picture started and left at that is over when the section is: what
+    * the game then draws in its rectangle stays */
+   plain = pic_state_after2(c, 0x20, 0x80, 0x20, &plain_size, res);
+   drawn = pic_state_after2(c, 0x401, 0x80, 0x03, &drawn_size, res2);
+   check(plain && drawn && res2[1] == 7 && res2[2] == 7
+         && pic_same(plain, plain_size, drawn, drawn_size, "GPU")
+         && !memcmp(plain + plain_size, drawn + drawn_size, RAM_SIZE),
+         "a picture only started leaves the game's drawing after it alone");
+   free(drawn);
+   free(plain);
+   for (i = 1; i < PIC_OPTS; i++)
+      pic_opt_key[i] = NULL;
+}
+
+static int picture_mode(const char *core_path, const char *dynarec)
+{
+   core_handle_t h = CORE_OPEN(core_path);
+   struct core c;
+
+   if (!h || !core_syms(h, &c))
+   {
+      printf("FAIL: cannot open %s\n", core_path);
+      return 1;
+   }
+   if (!write_bios(picture_program,
+            sizeof(picture_program) / sizeof(picture_program[0]))
+         || !write_disc("pm_lane", "cdrom:SLUS_Z00.0Z;1"))
+   {
+      printf("FAIL: cannot write the BIOS or the disc\n");
+      return 1;
+   }
+   pic_opt_key[0]   = OPT_CPU_DYNAREC;
+   pic_opt_value[0] = dynarec;
+   opt_key          = OPT_LANE_TIME;
+   opt_value        = "120";
+   picture_test(&c, "1x(native)", "disabled");
+   picture_test(&c, "1x(native)", "1");
+   picture_test(&c, "2x", "2");
+   picture_test(&c, "4x", "disabled");
+   /* and with PGXP keeping its values for the game's vertices */
+   pgxp_mode = "memory only";
+   picture_test(&c, "2x", "1");
+   pgxp_mode = NULL;
+   pic_opt_key[0] = NULL;
+   opt_key        = NULL;
+   opt_value      = NULL;
+   write_bios(idle_loop, sizeof(idle_loop) / sizeof(idle_loop[0]));
+   return failures != 0;
+}
+
+/* Interrupts at a patch's hook (the lane's hook patch, of no game;
+ * tools/patch_manager/hook_test.S): a routine's `jr $ra` replaced by a
+ * jump into the patch's code, which returns. The program runs the same
+ * loop of calls with the routine as the game has it and with the hook,
+ * root counter 2's interrupt coming at every instruction in turn, and
+ * logs where each interrupt is taken and its cause. With the hook every
+ * one is taken where and as without it: at the hook's word the cause is
+ * the game's own instruction's, and none is taken in the patch's code */
+static const uint32_t hook_program[] = {
+   0x0BF0009Du, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x3C1A8000u, 0x8F5B0404u, 0x00000000u, 0x277B0001u, 0xAF5B0404u, 0x277BFFFFu,
+   0x2F7A00FFu, 0x1340000Fu, 0x001BD900u, 0x3C1A8000u, 0x8F5A0408u, 0x00000000u,
+   0x037AD821u, 0x3C1A1F80u, 0x8F5A1120u, 0x00000000u, 0xAF7A0008u, 0x401A7000u,
+   0x00000000u, 0xAF7A0000u, 0x401A6800u, 0x00000000u, 0xAF7A0004u, 0x3C1A8000u,
+   0x8F5B0404u, 0x3C1A1F80u, 0x337B001Fu, 0x277B07D3u, 0xAF5B1128u, 0x241BFFBFu,
+   0xAF5B1070u, 0x401A7000u, 0x00000000u, 0x03400008u, 0x42000010u, 0x0260F809u,
+   0x00000000u, 0x2652FFFFu, 0x1640FFFCu, 0x00000000u, 0x03200008u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+   0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x03E00008u,
+   0x00000000u, 0x3C1D801Fu, 0x3C08BFC0u, 0x2508020Cu, 0x3C098000u, 0x35290F80u,
+   0x3C0A8000u, 0x354A1F80u, 0x240B001Au, 0x8D0C0000u, 0x25080004u, 0xAD2C0000u,
+   0xAD4C0000u, 0x25290004u, 0x256BFFFFu, 0x1560FFF9u, 0x254A0004u, 0x3C0B8000u,
+   0x8D6C0400u, 0x00000000u, 0x1180FFFDu, 0x00000000u, 0x3C081F80u, 0x240C0058u,
+   0xAD0C1124u, 0x240C0040u, 0xAD0C1074u, 0x24160002u, 0x3C0E8000u, 0x35CE2000u,
+   0x3C0D8000u, 0x35AD1F80u, 0x04110010u, 0x00000000u, 0xAD6F0410u, 0x3C0E8000u,
+   0x35CE3000u, 0x3C0D8000u, 0x35AD0F80u, 0x04110009u, 0x00000000u, 0xAD6F0414u,
+   0x26D6FFFFu, 0x16C0FFF0u, 0x00000000u, 0x240C0001u, 0xAD6C040Cu, 0x1000FFFFu,
+   0x00000000u, 0x03E0B825u, 0x3C0C0040u, 0x408C6000u, 0xAD600404u, 0xAD6E0408u,
+   0x25B30040u, 0x34129C40u, 0x3C19BFC0u, 0x27390384u, 0x240C07D3u, 0xAD0C1128u,
+   0x240CFFBFu, 0xAD0C1070u, 0xAD001120u, 0x3C0C0040u, 0x358C0401u, 0x408C6000u,
+   0x00000000u, 0x01A00008u, 0x00000000u, 0x3C0C0040u, 0x408C6000u, 0x00000000u,
+   0x8D6F0404u, 0x02E00008u, 0x00000000u, 0x00000000u
+};
+
+#define HOOK_LOG 255
+
+static int hook_run(struct core *c, const char *value, uint32_t *site,
+      unsigned *na, unsigned *nb, uint32_t *loga, uint32_t *logb)
+{
+   uint8_t *ram;
+   unsigned i;
+   int done;
+
+   opt_value = value;
+   if (!load(c, "pm_lane.cue"))
+      return 0;
+   ram = (uint8_t *)c->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   if (!ram)
+   {
+      unload(c);
+      return 0;
+   }
+   for (i = 0; i < 3; i++)
+      c->run();
+   *site = rd32(ram, 0xFE0);
+   wr32(ram, 0x400, 1);
+   for (i = 0; i < 40 && !rd32(ram, 0x40C); i++)
+      c->run();
+   done = rd32(ram, 0x40C) == 1;
+   *na  = rd32(ram, 0x410);
+   *nb  = rd32(ram, 0x414);
+   for (i = 0; i < 4 * HOOK_LOG; i++)
+   {
+      loga[i] = rd32(ram, 0x2000 + 4 * i);
+      logb[i] = rd32(ram, 0x3000 + 4 * i);
+   }
+   unload(c);
+   return done;
+}
+
+/* an address in a block as its offset, marked */
+static uint32_t hook_where(uint32_t epc, uint32_t block)
+{
+   return epc - block < 0x68 ? 0x10000000u | (epc - block) : epc;
+}
+
+/* the second block's log with the patch off, for the run with it on */
+static uint32_t hook_off_b[4 * HOOK_LOG];
+static unsigned hook_off_nb;
+
+static void hook_test(struct core *c, const char *value, int exact)
+{
+   static uint32_t loga[4 * HOOK_LOG], logb[4 * HOOK_LOG];
+   unsigned na = 0, nb = 0, i, n, same = 1, at_site = 0, in_code = 0;
+   uint32_t site = 0, late_a = 0, late_b = 0;
+   int ok = hook_run(c, value, &site, &na, &nb, loga, logb);
+
+   check(ok, "the program runs both loops");
+   if (value)
+      check(site == 0x08200040u, "the hook is in");
+   check(na >= 100 && nb >= 100, "interrupts come in both loops");
+   n = na < HOOK_LOG ? na : HOOK_LOG;
+   for (i = 0; i < n; i++)
+   {
+      uint32_t a = hook_where(loga[4 * i], 0x80001F80u);
+      uint32_t b = hook_where(logb[4 * i], 0x80000F80u);
+      /* the system clock's cycles from the interrupt's coming to the
+       * handler's read of the counter */
+      uint32_t la = loga[4 * i + 2] & 0xFFFFu, lb = logb[4 * i + 2] & 0xFFFFu;
+      if (a != b || loga[4 * i + 1] != logb[4 * i + 1])
+      {
+         if (same && getenv("PM_VERBOSE"))
+            printf("  interrupt %u: %08x cause %08x without, %08x cause"
+                  " %08x with\n", i, (unsigned)a, (unsigned)loga[4 * i + 1],
+                  (unsigned)b, (unsigned)logb[4 * i + 1]);
+         same = 0;
+      }
+      if (a == 0x10000060u)
+         at_site++;
+      if ((logb[4 * i] & 0x1FFFFFFFu) >= 0x00800000u)
+         in_code++;
+      if (la > late_a)
+         late_a = la;
+      if (lb > late_b)
+         late_b = lb;
+   }
+   /* (a dynarec takes an interrupt where it next stops for an event,
+    * at the end of a block: only the interpreter is held to the cycle,
+    * and both are to none in the patch's code, and to none taken later
+    * with the hook than the latest without it, give or take a block) */
+   if (exact)
+   {
+      check(na == nb, "as many interrupts with the hook as without");
+      check(at_site > 0, "interrupts come at the hook's word");
+      check(same, "each is taken where and as without the hook");
+   }
+   check(!in_code, "none in the patch's code");
+   check(late_b <= late_a + 32, "none later with the hook than without");
+   /* (a dynarec too takes one at once where the events that raised it
+    * ran, not at its next stop: how far that is would depend on how
+    * many stops the devices make) */
+   check(late_a <= 128, "each is taken within 128 cycles of its coming");
+   if (!value)
+   {
+      memcpy(hook_off_b, logb, sizeof(hook_off_b));
+      hook_off_nb = nb;
+   }
+   else
+   {
+      /* the same block, the same code but the hook's word, with the
+       * patch off and on: on either CPU core every interrupt is taken
+       * where, when and as without the hook */
+      unsigned m = nb < HOOK_LOG ? nb : HOOK_LOG, k = 0;
+      if (nb == hook_off_nb)
+         for (k = 0; k < m; k++)
+            if (memcmp(&hook_off_b[4 * k], &logb[4 * k], 12))
+               break;
+      if (k < m && getenv("PM_VERBOSE"))
+         printf("  interrupt %u of the hook's block: %08x %08x %04x off,"
+               " %08x %08x %04x on\n", k, (unsigned)hook_off_b[4 * k],
+               (unsigned)hook_off_b[4 * k + 1],
+               (unsigned)(hook_off_b[4 * k + 2] & 0xFFFFu),
+               (unsigned)logb[4 * k], (unsigned)logb[4 * k + 1],
+               (unsigned)(logb[4 * k + 2] & 0xFFFFu));
+      check(nb == hook_off_nb && k == m,
+            "the hook's block's interrupts are those of the patch off");
+   }
+   if (getenv("PM_VERBOSE"))
+      printf("  hook %s: %u and %u interrupts, %u at the hook's word, %u"
+            " in the patch's code, latest %u and %u cycles after coming\n",
+            value ? value : "off", na, nb, at_site, in_code,
+            (unsigned)late_a, (unsigned)late_b);
+}
+
+static int hook_mode(const char *core_path, const char *dynarec)
+{
+   core_handle_t h = CORE_OPEN(core_path);
+   struct core c;
+
+   if (!h || !core_syms(h, &c))
+   {
+      printf("FAIL: cannot open %s\n", core_path);
+      return 1;
+   }
+   if (!write_bios(hook_program,
+            sizeof(hook_program) / sizeof(hook_program[0]))
+         || !write_disc("pm_lane", "cdrom:SLUS_Z00.0Z;1"))
+   {
+      printf("FAIL: cannot write the BIOS or the disc\n");
+      return 1;
+   }
+   extra_key   = OPT_CPU_DYNAREC;
+   extra_value = dynarec;
+   opt_key     = OPT_LANE_HOOK;
+   hook_test(&c, NULL, !strcmp(dynarec, "disabled"));
+   hook_test(&c, "enabled", !strcmp(dynarec, "disabled"));
+   extra_key = extra_value = NULL;
+   opt_key   = NULL;
+   opt_value = NULL;
+   write_bios(idle_loop, sizeof(idle_loop) / sizeof(idle_loop[0]));
+   return failures != 0;
+}
+
+/* The BIOS image's program for stores in branch delay slots:
+ * dsstore_test.S, which says what it leaves in RAM */
+static const uint32_t dsstore_program[] = {
+   0x3C108000u, 0x3C118001u, 0x3C08BFC0u, 0x250801B0u, 0x02204825u, 0x340A0005u,
+   0x8D0B0000u, 0x25080004u, 0xAD2B0000u, 0x254AFFFFu, 0x1540FFFBu, 0x25290004u,
+   0x3C12005Bu, 0x36528D80u, 0x0220F809u, 0x00000000u, 0x2652FFFFu, 0x1640FFFCu,
+   0x00000000u, 0xAE020400u, 0x34130BB8u, 0x00005825u, 0x3C08BFC0u, 0x250801C4u,
+   0x26290004u, 0x340A0004u, 0x910C0000u, 0x25080001u, 0x25290001u, 0x256B0001u,
+   0x254AFFFFu, 0x1540FFFAu, 0xA12CFFFFu, 0x0220F809u, 0x00000000u, 0x2673FFFFu,
+   0x1660FFF1u, 0x00000000u, 0xAE020404u, 0xAE0B040Cu, 0x3C081111u, 0x35082222u,
+   0xAE080420u, 0x3C083333u, 0x35084444u, 0xAE080424u, 0x3C085555u, 0x35086666u,
+   0xAE080428u, 0x3C087777u, 0x35088888u, 0xAE08042Cu, 0x0000A025u, 0x34130BB8u,
+   0x8E040420u, 0x8E050424u, 0x8E060428u, 0x8E07042Cu, 0x24840001u, 0x24A50001u,
+   0x24C60001u, 0x24E70001u, 0x3C08BFC0u, 0x250801C4u, 0x26290004u, 0x340A0004u,
+   0x910C0000u, 0x25080001u, 0x25290001u, 0x254AFFFFu, 0x1540FFFBu, 0xA12CFFFFu,
+   0x3C0F8000u, 0x8DEF0420u, 0xAE040430u, 0xAE050434u, 0xAE060438u, 0xAE0F043Cu,
+   0x8E0E0420u, 0x00000000u, 0x15EE0010u, 0x00000000u, 0x8E0E0420u, 0x00000000u,
+   0x25CE0001u, 0x148E000Bu, 0x00000000u, 0x8E0E0424u, 0x00000000u, 0x25CE0001u,
+   0x14AE0006u, 0x00000000u, 0x8E0E0428u, 0x00000000u, 0x25CE0001u, 0x10CE0002u,
+   0x00000000u, 0x26940001u, 0x0220F809u, 0x00000000u, 0x2673FFFFu, 0x1660FFD0u,
+   0x00000000u, 0xAE140410u, 0x340D0001u, 0xAE0D0408u, 0x1000FFFFu, 0x00000000u,
+   0x24020001u, 0x24030002u, 0x00431021u, 0x03E00008u, 0x00000000u, 0x24030005u,
+   0x00000000u, 0x00000000u
+};
+
+/* A byte copy loop whose store is in its branch's delay slot overwrites
+ * the interior of a routine the dynarec has compiled: the routine must run
+ * as it was written, and the loop copy all of its bytes. With the
+ * dynarec option at dynarec. */
+static int dsstore_mode(const char *core_path, const char *dynarec)
+{
+   core_handle_t h = CORE_OPEN(core_path);
+   struct core c;
+   const uint8_t *ram;
+   unsigned i;
+
+   if (!h || !core_syms(h, &c))
+   {
+      printf("FAIL: cannot open %s\n", core_path);
+      return 1;
+   }
+   if (!write_bios(dsstore_program,
+            sizeof(dsstore_program) / sizeof(dsstore_program[0]))
+         || !write_disc("pm_lane", "cdrom:SLUS_Z00.0Z;1"))
+   {
+      printf("FAIL: cannot write the BIOS or the disc\n");
+      return 1;
+   }
+   extra_key   = OPT_CPU_DYNAREC;
+   extra_value = dynarec;
+   opt_key     = NULL;
+   opt_value   = NULL;
+   if (!load(&c, "pm_lane.cue"))
+      return 1;
+   ram = (const uint8_t *)c.get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   for (i = 0; ram && i < 600 && rd32(ram, 0x408) != 1; i++)
+      c.run();
+   check(ram && rd32(ram, 0x408) == 1, "the program runs to its end");
+   if (ram)
+   {
+      printf("  result before %u, after %u, bytes copied %u, registers lost %u\n",
+            (unsigned)rd32(ram, 0x400), (unsigned)rd32(ram, 0x404),
+            (unsigned)rd32(ram, 0x40C), (unsigned)rd32(ram, 0x410));
+      check(rd32(ram, 0x400) == 3, "the routine returns 1 + 2");
+      check(rd32(ram, 0x40C) == 12000, "the loop copies 12000 bytes");
+      check(rd32(ram, 0x404) == 6,
+            "the routine as the copy left it returns 1 + 5");
+      check(rd32(ram, 0x410) == 0,
+            "a register holds its value across such a store");
+   }
+   unload(&c);
+   extra_key = extra_value = NULL;
+   write_bios(idle_loop, sizeof(idle_loop) / sizeof(idle_loop[0]));
+   return failures != 0;
+}
+
+/* The BIOS image's program for loads and stores where nothing is mapped:
+ * unmapped_test.S, which says what it leaves in RAM */
+static const uint32_t unmapped_program[] = {
+   0x3C108000u, 0x3C08BF81u, 0x3C0A0003u, 0x354A0D40u, 0x00005825u, 0x00006025u,
+   0xAD0C0000u, 0x8D090000u, 0x258C0001u, 0x254AFFFFu, 0x1540FFFBu, 0x01695821u,
+   0xAE0B0400u, 0xAE0C0404u, 0x340D0001u, 0xAE0D0408u, 0x1000FFFFu, 0x00000000u,
+   0x00000000u, 0x00000000u
+};
+
+/* Loads and stores where nothing is mapped answer as the bus does, on
+ * either CPU core: the dynarec goes on with them, as the interpreter
+ * does, and does not stop. With the dynarec option at dynarec. */
+static int unmapped_mode(const char *core_path, const char *dynarec)
+{
+   core_handle_t h = CORE_OPEN(core_path);
+   struct core c;
+   const uint8_t *ram;
+   unsigned i;
+
+   if (!h || !core_syms(h, &c))
+   {
+      printf("FAIL: cannot open %s\n", core_path);
+      return 1;
+   }
+   if (!write_bios(unmapped_program,
+            sizeof(unmapped_program) / sizeof(unmapped_program[0]))
+         || !write_disc("pm_lane", "cdrom:SLUS_Z00.0Z;1"))
+   {
+      printf("FAIL: cannot write the BIOS or the disc\n");
+      return 1;
+   }
+   extra_key   = OPT_CPU_DYNAREC;
+   extra_value = dynarec;
+   opt_key     = NULL;
+   opt_value   = NULL;
+   dynarec_faults = 0;
+   if (!load(&c, "pm_lane.cue"))
+      return 1;
+   ram = (const uint8_t *)c.get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   for (i = 0; ram && i < 600 && rd32(ram, 0x408) != 1; i++)
+      c.run();
+   check(ram && rd32(ram, 0x408) == 1, "the program runs to its end");
+   if (ram)
+   {
+      printf("  turns %u, the loads' sum %u, dynarec stops %lu\n",
+            (unsigned)rd32(ram, 0x404), (unsigned)rd32(ram, 0x400),
+            dynarec_faults);
+      check(rd32(ram, 0x404) == 200000, "the loop runs all its turns");
+      check(rd32(ram, 0x400) == 0, "nothing mapped answers 0");
+      check(!dynarec_faults, "the dynarec goes on");
+   }
+   unload(&c);
+   extra_key = extra_value = NULL;
+   write_bios(idle_loop, sizeof(idle_loop) / sizeof(idle_loop[0]));
+   return failures != 0;
+}
+
+/* The lane's disc and the picture program as the BIOS, in the directory
+ * the host is run in, for a host that cannot write the console's RAM
+ * (tools/patch_manager/picture_hw.sh): each of up to four arguments
+ * "blank:what:lead:picture" has the program do what (hexadecimal, see
+ * picture_test.S) at that vertical blank. */
+static int picture_files(int n, char **spec)
+{
+   static uint32_t words[sizeof(picture_program)
+      / sizeof(picture_program[0])];
+   const unsigned count = sizeof(words) / sizeof(words[0]);
+   int i;
+
+   memcpy(words, picture_program, sizeof(words));
+   for (i = 0; i < n && i < 4; i++)
+   {
+      unsigned long at = 0, what = 0, lead = 0, scene = 0;
+      if (sscanf(spec[i], "%lu:%lx:%lu:%lu", &at, &what, &lead, &scene) < 2)
+      {
+         printf("FAIL: %s is not blank:what:lead:picture\n", spec[i]);
+         return 1;
+      }
+      words[2 + 4 * i] = (uint32_t)at;
+      words[3 + 4 * i] = (uint32_t)what;
+      words[4 + 4 * i] = (uint32_t)lead;
+      words[5 + 4 * i] = (uint32_t)scene;
+   }
+   if (!write_bios(words, count)
+         || !write_disc("pm_lane", "cdrom:SLUS_Z00.0Z;1"))
+   {
+      printf("FAIL: cannot write the BIOS or the disc\n");
+      return 1;
+   }
+   return 0;
+}
+
+/* The Unlocked FPS Type option: which games have it, the PAL list, and that
+ * Real is only where a group is checked for it */
+static int fps_type_mode(void)
+{
+   static const char *const serials[] = {
+      "SCUS-94300", "SCES-00001", "SLPS-00001", "SCUS-94301", "SLUS-00214", "SCES-00242", "SLPS-00150",
+      "SCUS-94163",
+      "SCUS-94164",
+      "SCUS-94165", "SLUS-90049"
+   };
+   static const char *const palv[] = {"30", "50", "60", "90", "120"};
+   const patch_manager_game_t *lane = patch_manager_find("SLES-Z000Z");
+   const patch_manager_patch_t *lp  = NULL;
+   unsigned i, j, k, n;
+
+   check(!patch_manager_has_fps_type(NULL), "no game has no type option");
+   for (i = 0; i < sizeof(serials) / sizeof(serials[0]); i++)
+   {
+      const patch_manager_game_t *g = patch_manager_find(serials[i]);
+      patch_manager_patch_t q;
+      patch_manager_game_t none;
+
+      check(g && patch_manager_has_fps_type(g),
+            "a game with an FPS Unlock has the type option");
+      if (!g)
+         continue;
+      /* Real is Interpolated wherever no group is checked for it: only
+       * the field of the three NTSC releases of the game with the
+       * 0x16xxx serials, Ridge Racer's race on the Turbo Mode Bonus
+       * Disc and the USA, European and Japanese discs, and Ridge Racer
+       * Revolution's on the USA, European and Japanese discs have one
+       * so far */
+      patch_manager_set_fps_type(1);
+      for (j = 0; j < g->num_patches; j++)
+         for (k = 0; k < g->patches[j].num_groups; k++)
+            check(!patch_manager_group_real(&g->patches[j].groups[k])
+                  || !strncmp(serials[i], "SCUS-9416", 9)
+                  || !strcmp(serials[i], "SLUS-90049")
+                  || !strcmp(serials[i], "SCUS-94300")
+                  || !strcmp(serials[i], "SCES-00001")
+                  || !strcmp(serials[i], "SLPS-00001")
+                  || !strcmp(serials[i], "SLUS-00214")
+                  || !strcmp(serials[i], "SLPS-00150")
+                  || !strcmp(serials[i], "SCES-00242"),
+                  "no group of another game runs as Real yet");
+      patch_manager_set_fps_type(0);
+      q          = g->patches[0];
+      q.flags   &= ~PATCH_MANAGER_FPS_TYPE;
+      none.serial      = "X";
+      none.patches     = &q;
+      none.num_patches = 1;
+      check(!patch_manager_has_fps_type(&none),
+            "without a flagged patch there is no type option");
+   }
+   /* Burning Road has only Interpolated (patch_manager/burning_road/
+    * README.md, "Why no Real"): no type option */
+   for (i = 0; i < 3; i++)
+   {
+      static const char *const br[] = {"SLUS-00324", "SLES-00345",
+         "SLPS-00518"};
+      const patch_manager_game_t *g = patch_manager_find(br[i]);
+      check(g && !patch_manager_has_fps_type(g),
+            "Burning Road has no FPS Unlock Type option");
+   }
+   check(lane != NULL, "the lane has patches");
+   for (i = 0; lane && i < lane->num_patches; i++)
+      if (lane->patches[i].flags & PATCH_MANAGER_FPS_TYPE)
+         lp = &lane->patches[i];
+   check(lp && lp->num_groups == 2, "the lane has an FPS unlock of two groups");
+   if (!lp)
+      return 1;
+   patch_manager_set_pal(0);
+   check(patch_manager_values(lp, &n) == lp->values && n == 6
+         && !strcmp(lp->values[0].value, "59.83")
+         && !strcmp(lp->values[5].value, "120"),
+         "the NTSC list is as it was");
+   patch_manager_set_pal(1);
+   {
+      const patch_manager_value_t *v = patch_manager_values(lp, &n);
+      check(n == 5, "the PAL list has five rates");
+      for (i = 0; i < n && i < 5; i++)
+         check(!strcmp(v[i].value, palv[i]), "the PAL list is 30 50 60 90 120");
+   }
+   patch_manager_set_pal(0);
+   patch_manager_set_fps_type(0);
+   check(!patch_manager_fps_real()
+         && !patch_manager_group_real(&lp->groups[0])
+         && !patch_manager_group_real(&lp->groups[1]),
+         "Interpolated: no group is Real");
+   patch_manager_set_fps_type(1);
+   check(patch_manager_fps_real() && patch_manager_group_real(&lp->groups[0])
+         && !patch_manager_group_real(&lp->groups[1])
+         && !patch_manager_group_real(NULL),
+         "Real: a checked group is, an unchecked one stays Interpolated");
+   patch_manager_set_fps_type(0);
+   return failures != 0;
+}
+
+int main(int argc, char **argv)
+{
+   int r;
+
+   if (argc == 3 && !strcmp(argv[1], "unit"))
+      r = unit(argv[2]);
+   else if (argc == 4 && !strcmp(argv[1], "core"))
+      r = core_test(argv[2], argv[3]);
+   else if (argc == 5 && (!strcmp(argv[1], "pmem")
+            || !strcmp(argv[1], "pmem-pgxp")))
+   {
+      /* with PGXP on, the words of a list in patch memory go to the GPU
+       * with the values PGXP keeps for patch memory, apart from RAM's */
+      if (argv[1][4])
+         pgxp_mode = "memory only";
+      r = pmem_test(argv[2], argv[3], argv[4]);
+   }
+   else if (argc == 5 && !strcmp(argv[1], "stray"))
+      r = stray_test(argv[2], argv[3], argv[4]);
+   else if (argc == 5 && !strcmp(argv[1], "wait"))
+      r = wait_test(argv[2], argv[3], argv[4]);
+   else if (argc == 4 && !strcmp(argv[1], "clock"))
+      r = clock_test(argv[2], argv[3]);
+   else if (argc == 5 && !strcmp(argv[1], "free"))
+      r = free_mode(argv[2], argv[3], argv[4]);
+   else if (argc == 4 && !strcmp(argv[1], "stock"))
+      r = stock_mode(argv[2], argv[3]);
+   else if (argc == 4 && !strcmp(argv[1], "picture"))
+      r = picture_mode(argv[2], argv[3]);
+   else if (argc == 4 && !strcmp(argv[1], "hook"))
+      r = hook_mode(argv[2], argv[3]);
+   else if (argc == 2 && !strcmp(argv[1], "fpstype"))
+      r = fps_type_mode();
+   else if (argc == 4 && !strcmp(argv[1], "dsstore"))
+      r = dsstore_mode(argv[2], argv[3]);
+   else if (argc == 4 && !strcmp(argv[1], "unmapped"))
+      r = unmapped_mode(argv[2], argv[3]);
+   else if (argc == 4 && !strcmp(argv[1], "cheats"))
+      r = cheat_mode(argv[2], argv[3]);
+   else if (argc >= 3 && !strcmp(argv[1], "picture-files"))
+      return picture_files(argc - 2, argv + 2);
+   else
+   {
+      printf("usage: %s unit <serial> | core <core> <serial>"
+            " | pmem <core> <serial> <dynarec>"
+            " | pmem-pgxp <core> <serial> <dynarec>"
+            " | stray <core> <serial> <dynarec>"
+            " | wait <core> <serial> <dynarec> | clock <core> <dynarec>"
+            " | free <core> <serial> <dynarec> | stock <core> <dynarec>"
+            " | picture <core> <dynarec> | hook <core> <dynarec>"
+            " | dsstore <core> <dynarec> | unmapped <core> <dynarec>"
+            " | cheats <core> <dynarec> | fpstype"
+            " | picture-files <blank:what:lead:picture>...\n",
+            argv[0]);
+      return 2;
+   }
+   if (argc == 5)
+      printf("%s %s %s: %s\n", argv[1], argv[3], argv[4],
+            r ? "FAILED" : "ok");
+   else if (!strcmp(argv[1], "clock") || !strcmp(argv[1], "stock")
+         || !strcmp(argv[1], "picture") || !strcmp(argv[1], "hook")
+         || !strcmp(argv[1], "cheats"))
+      printf("%s %s: %s\n", argv[1], argv[3], r ? "FAILED" : "ok");
+   else
+      printf("%s %s: %s\n", argv[1], argv[argc - 1], r ? "FAILED" : "ok");
+   return r;
+}

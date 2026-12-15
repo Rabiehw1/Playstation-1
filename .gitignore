@@ -1,0 +1,7 @@
+/build/
+/build-*/
+/.vs/
+/out/
+*.user
+tests/hello/*.elf
+tests/hello/*.bin

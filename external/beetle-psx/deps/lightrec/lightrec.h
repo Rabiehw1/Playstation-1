@@ -1,0 +1,273 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+/*
+ * Copyright (C) 2016-2021 Paul Cercueil <paul@crapouillou.net>
+ */
+
+#ifndef __LIGHTREC_H__
+#define __LIGHTREC_H__
+
+#ifdef __cplusplus
+#define _Bool bool
+extern "C" {
+#endif
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef _WIN32
+#   ifdef lightrec_EXPORTS
+#	define __api __declspec(dllexport)
+#   elif !defined(LIGHTREC_STATIC)
+#	define __api __declspec(dllimport)
+#   else
+#	define __api
+#   endif
+#elif __GNUC__ >= 4
+#   define __api __attribute__((visibility ("default")))
+#else
+#   define __api
+#endif
+
+#ifndef __cnst
+#   ifdef __GNUC__
+#	define __cnst __attribute__((const))
+#   else
+#	define __cnst
+#   endif
+#endif
+#ifndef __pure
+#   ifdef __GNUC__
+#	define __pure __attribute__((pure))
+#   else
+#	define __pure
+#   endif
+#endif
+
+typedef uint64_t u64;
+typedef uint32_t u32;
+typedef uint16_t u16;
+typedef uint8_t  u8;
+
+typedef int64_t s64;
+typedef int32_t s32;
+typedef int16_t s16;
+typedef int8_t  s8;
+
+struct lightrec_state;
+struct lightrec_mem_map;
+
+/* Exit flags */
+#define LIGHTREC_EXIT_NORMAL	(0)
+#define LIGHTREC_EXIT_CHECK_INTERRUPT	(1 << 0)
+#define LIGHTREC_EXIT_BREAK	(1 << 1)
+#define LIGHTREC_EXIT_SYSCALL	(1 << 2)
+#define LIGHTREC_EXIT_SEGFAULT	(1 << 3)
+#define LIGHTREC_EXIT_NOMEM	(1 << 4)
+#define LIGHTREC_EXIT_UNKNOWN_OP	(1 << 5)
+#define LIGHTREC_EXIT_CODE_INV	(1 << 6)
+#define LIGHTREC_EXIT_SPGP_SLOW	(1 << 7)
+
+/* Unsafe optimizations flags */
+#define LIGHTREC_OPT_INV_DMA_ONLY	(1 << 0)
+#define LIGHTREC_OPT_SP_GP_HIT_RAM	(1 << 1)
+
+enum psx_map {
+	PSX_MAP_KERNEL_USER_RAM,
+	PSX_MAP_BIOS,
+	PSX_MAP_SCRATCH_PAD,
+	PSX_MAP_PARALLEL_PORT,
+	PSX_MAP_HW_REGISTERS,
+	PSX_MAP_CACHE_CONTROL,
+	PSX_MAP_MIRROR1,
+	PSX_MAP_MIRROR2,
+	PSX_MAP_MIRROR3,
+	PSX_MAP_CODE_BUFFER,
+	PSX_MAP_PPORT_MIRROR,
+	/* Memory the emulator maps past the RAM mirrors for code and data of
+	 * its own (0x00800000, PATCH_MEM_SIZE): no length while unmapped */
+	PSX_MAP_PATCH,
+
+	PSX_MAP_UNKNOWN,
+};
+
+struct lightrec_mem_map_ops {
+	void (*sb)(struct lightrec_state *, u32 opcode,
+		   void *host, u32 addr, u32 data);
+	void (*sh)(struct lightrec_state *, u32 opcode,
+		   void *host, u32 addr, u32 data);
+	void (*sw)(struct lightrec_state *, u32 opcode,
+		   void *host, u32 addr, u32 data);
+	u8 (*lb)(struct lightrec_state *, u32 opcode, void *host, u32 addr);
+	u16 (*lh)(struct lightrec_state *, u32 opcode, void *host, u32 addr);
+	u32 (*lw)(struct lightrec_state *, u32 opcode, void *host, u32 addr);
+	u32 (*lwu)(struct lightrec_state *, u32 opcode, void *host, u32 addr);
+	void (*swu)(struct lightrec_state *, u32 opcode,
+		    void *host, u32 addr, u32 data);
+};
+
+struct lightrec_mem_map {
+	u32 pc;
+	u32 length;
+	void *address;
+	const struct lightrec_mem_map_ops *ops;
+	const struct lightrec_mem_map *mirror_of;
+};
+
+enum lightrec_load_action {
+	LIGHTREC_LOAD_SAVE,
+	LIGHTREC_LOAD_DEFER,
+	LIGHTREC_LOAD_COMMIT,
+	LIGHTREC_LOAD_CANCEL,
+	LIGHTREC_LOAD_DISCARD,
+};
+
+#if defined(__ANDROID__) && defined(__aarch64__)
+#define LIGHTREC_HAS_LIVE_PGXP_ALU 1
+#else
+#define LIGHTREC_HAS_LIVE_PGXP_ALU 0
+#endif
+
+/* Direct PGXP shadow handlers for common JIT arithmetic. */
+struct lightrec_pgxp_alu_ops {
+	void (*add)(u32 instr, u32 result, u32 rs, u32 rt);
+	void (*sub)(u32 instr, u32 result, u32 rs, u32 rt);
+	void (*bit_or)(u32 instr, u32 result, u32 rs, u32 rt);
+	void (*bit_and)(u32 instr, u32 result, u32 rs, u32 rt);
+	void (*slt)(u32 instr, u32 result, u32 rs, u32 rt);
+	void (*lui)(u32 instr, u32 result);
+	void (*addi)(u32 instr, u32 result, u32 rs);
+	void (*andi)(u32 instr, u32 result, u32 rs);
+	void (*sll)(u32 instr, u32 result, u32 rt);
+	void (*srl)(u32 instr, u32 result, u32 rt);
+	void (*sra)(u32 instr, u32 result, u32 rt);
+#if LIGHTREC_HAS_LIVE_PGXP_ALU
+	void (*sllv)(u32 instr, u32 result, u32 operand, u32 other);
+	void (*srlv)(u32 instr, u32 result, u32 operand, u32 other);
+	void (*srav)(u32 instr, u32 result, u32 operand, u32 other);
+	void (*bit_xor)(u32 instr, u32 result, u32 operand, u32 other);
+	void (*bit_nor)(u32 instr, u32 result, u32 operand, u32 other);
+	void (*ori)(u32 instr, u32 result, u32 operand);
+	void (*xori)(u32 instr, u32 result, u32 operand);
+#endif
+};
+
+struct lightrec_ops {
+	void (*cop2_notify)(struct lightrec_state *state, u32 op, u32 data);
+	/* cop2_notify is wanted only for moves of the data registers 12..15
+	 * (SXY0..SXYP): the other registers' moves stay inline */
+	_Bool cop2_notify_sxy;
+	/* Optional: an LWC2 has loaded data from addr. With either of these
+	 * two set, the moves they are told of (SWC2 of the data registers
+	 * 12..14, LWC2 to 12..15) take the generic path */
+	void (*cop2_load)(struct lightrec_state *state, u32 op, u32 addr,
+			  u32 data);
+	/* Optional: an SWC2 stores data at addr */
+	void (*cop2_store)(struct lightrec_state *state, u32 op, u32 addr,
+			   u32 data);
+	void (*cop2_op)(struct lightrec_state *state, u32 op);
+	void (*enable_ram)(struct lightrec_state *state, _Bool enable);
+	_Bool (*hw_direct)(u32 kaddr, _Bool is_write, u8 size);
+	void (*code_inv)(void *addr, u32 len);
+	/* When non-NULL, the recompiler and the interpreter call this for
+	 * each non-memory CPU op *before* it executes, so a host (e.g.
+	 * beetle-psx PGXP CPU mode) can keep its per-register precision
+	 * metadata up to date under either backend.  instr is always a
+	 * plain MIPS encoding: lightrec's meta opcodes are mapped back to
+	 * the instruction they replaced.  rs/rt are the pre-op source
+	 * values; rd (or hi/lo for MULT/DIV/MTHI/MTLO) is the result the
+	 * op will produce, computed by lightrec from those sources.  addr
+	 * is unused (0) since loads and stores are reported through the
+	 * memory-map ops.  Set this only while PGXP CPU tracking is enabled;
+	 * leaving it NULL keeps the fast path. */
+	void (*pgxp_cpu)(struct lightrec_state *state, u32 instr,
+			 u32 rd, u32 rs, u32 rt, u32 hi, u32 lo, u32 addr);
+	/* Optional exact-copy hook for `addu rd, rs, $zero`. The native result
+	 * equals the source for this architectural identity, so only the
+	 * destination value needs to cross the callback boundary. */
+	void (*pgxp_addu_identity)(struct lightrec_state *state, u32 instr,
+				    u32 value);
+	/* Optional metadata observer for deferred or cancelled loads. Ordinary
+	 * loads use only the existing memory/coprocessor callbacks. */
+	void (*load_delay)(struct lightrec_state *state, u32 reg, u32 value,
+			   enum lightrec_load_action action);
+	/* Original effective address and source store value or merged load value.
+	 * Word callbacks see aligned addresses and cannot reconstruct these. */
+	void (*unaligned_access)(struct lightrec_state *state, u32 opcode,
+				u32 addr, u32 value);
+	/* Optional preselected handlers for the lifetime of this instance.
+	 * Requires pgxp_cpu as the generic fallback. */
+	const struct lightrec_pgxp_alu_ops *pgxp_alu;
+	/* Optional JIT counterparts of cop2_notify for ordinary data
+	 * transfers. Both values passed to a handler are the native word. */
+	void (*pgxp_mfc2)(u32 instr, u32 result, u32 source);
+	void (*pgxp_mtc2)(u32 instr, u32 result, u32 source);
+};
+
+struct lightrec_registers {
+	u32 gpr[34];
+	u32 cp0[32];
+	u32 cp2d[32];
+	u32 cp2c[32];
+};
+
+__api struct lightrec_state *lightrec_init(char *argv0,
+					   const struct lightrec_mem_map *map,
+					   size_t nb,
+					   const struct lightrec_ops *ops);
+
+__api void lightrec_destroy(struct lightrec_state *state);
+
+__api u32 lightrec_execute(struct lightrec_state *state,
+			   u32 pc, u32 target_cycle);
+__api u32 lightrec_run_interpreter(struct lightrec_state *state,
+				   u32 pc, u32 target_cycle);
+
+__api void lightrec_invalidate(struct lightrec_state *state, u32 addr, u32 len);
+__api void lightrec_invalidate_all(struct lightrec_state *state);
+
+/* True if the written address lies inside a cached block installed in
+ * the code LUT. Custom mem_map_ops store handlers must perform the same
+ * check the default handlers do before skipping invalidation in
+ * DMA-only invalidation mode. */
+__api _Bool lightrec_store_hits_code(struct lightrec_state *state, u32 addr);
+
+__api void lightrec_set_exit_flags(struct lightrec_state *state, u32 flags);
+__api u32 lightrec_exit_flags(struct lightrec_state *state);
+
+__api void lightrec_set_unsafe_opt_flags(struct lightrec_state *state, u32 flags);
+
+__api __cnst struct lightrec_registers *
+lightrec_get_registers(struct lightrec_state *state);
+
+__api u32 lightrec_current_cycle_count(const struct lightrec_state *state);
+/* Cycle count at the last point where the running code checked its
+ * cycle budget against the target (block entry or loop back-edge). */
+__api u32 lightrec_last_check_cycle_count(const struct lightrec_state *state);
+__api void lightrec_reset_cycle_count(struct lightrec_state *state, u32 cycles);
+__api void lightrec_set_target_cycle_count(struct lightrec_state *state,
+					   u32 cycles);
+__api void lightrec_set_cycles_per_opcode(struct lightrec_state *state, u32 cycles);
+__api void lightrec_set_mem_cycle_penalty(struct lightrec_state *state, u32 cycles);
+/* Drops every compiled block, in place: nothing is allocated. */
+__api void lightrec_free_all_code(struct lightrec_state *state);
+
+/* Code the emulated machine's time does not pass in: blocks starting in
+ * these ranges (at most four, n 0 for none) are interpreted and take no
+ * cycles; the count stays where it was when such a block began, and goes
+ * on from there after it (lightrec_reset_cycle_count() while one runs
+ * moves that point). */
+__api void lightrec_set_free_ranges(struct lightrec_state *state,
+				    const u32 *lo, const u32 *len, unsigned int n);
+/* A free range's block is being run; *cycle, the count it is run at */
+__api _Bool lightrec_in_free_block(const struct lightrec_state *state,
+				   u32 *cycle);
+/* lightrec_reset_cycle_count() from where a free range's block may be
+ * running: the point its count goes on from moves too */
+__api void lightrec_reset_free_cycle_count(struct lightrec_state *state,
+					   u32 cycles);
+
+#ifdef __cplusplus
+};
+#endif
+
+#endif /* __LIGHTREC_H__ */

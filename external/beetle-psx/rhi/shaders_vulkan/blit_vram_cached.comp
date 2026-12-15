@@ -1,0 +1,128 @@
+#version 450
+layout(local_size_x = 128) in;
+
+/* Scaled-framebuffer storage format. rgba16f under -DHDR16 (the wide HDR
+ * render target); rgba8 otherwise. */
+#if defined(HDR16)
+#define SCALED_STORE_FMT rgba16f
+#else
+#define SCALED_STORE_FMT rgba8
+#endif
+
+
+#if defined(SCALED)
+#if defined(MSAA)
+layout(set = 0, binding = 0, SCALED_STORE_FMT) uniform image2DMS uFramebuffer;
+#else
+layout(set = 0, binding = 0, SCALED_STORE_FMT) uniform image2D uFramebuffer;
+#endif
+#elif defined(UNSCALED)
+layout(set = 0, binding = 0, r32ui) uniform uimage2D uFramebuffer;
+#else
+#error "Invalid defines."
+#endif
+
+layout(std430, push_constant) uniform Registers
+{
+	ivec2 src;
+	ivec2 dst;
+	ivec2 extent;
+	int scaling;
+	uint mask_or;
+} registers;
+
+void main()
+{
+	int src_x = registers.src.x;
+	int dst_x = registers.dst.x;
+	ivec2 offset = ivec2(gl_WorkGroupID.xy);
+#ifndef SCALED
+	ivec2 mask = ivec2(1024, 512) * ivec2(gl_NumWorkGroups.xy) - 1;
+#endif
+
+	bool read_after_write = registers.src.y == registers.dst.y;
+
+	for (int y = 0; y < registers.extent.y; y++)
+	{
+		for (int x = 0; x < registers.extent.x; x += 128)
+		{
+			int local_x = x + int(gl_LocalInvocationID.x);
+
+			// Make sure we load data into our "cache" before starting the write back.
+#ifdef SCALED
+#define DECL_CACHE vec4 cache
+#define DECL_MASK_CACHE vec4 mask_cache
+#define LOAD_SWIZZLE rgba
+#define STORE_CACHE vec4(cache.rgb, registers.mask_or != 0u ? 1.0 : cache.a)
+#define TEST_CACHE(v) ((v).a < 0.5)
+#else
+#define DECL_CACHE uint cache
+#define DECL_MASK_CACHE uint mask_cache
+#define LOAD_SWIZZLE r
+#define STORE_CACHE uvec4(cache | registers.mask_or)
+#define TEST_CACHE(v) (((v) & 0x8000u) == 0u)
+#endif
+
+			// This way isn't great for cache, but we can run scaling * scaling independent workgroups as pixels
+			// within macro-blocks are completely independent.
+
+			DECL_CACHE;
+			if (local_x < registers.extent.x)
+			{
+			#ifdef SCALED
+				// Wrap the native coordinate before selecting the subpixel.
+				ivec2 native_coord = ivec2(src_x + local_x, registers.src.y + y);
+				ivec2 coord = registers.scaling * (native_coord & ivec2(1023, 511)) + offset;
+			#else
+				ivec2 coord = (registers.scaling * ivec2(src_x + local_x, registers.src.y + y) + offset) & mask;
+			#endif
+			#ifdef MSAA
+				cache = imageLoad(uFramebuffer, coord, int(gl_WorkGroupID.z)).LOAD_SWIZZLE;
+			#else
+				cache = imageLoad(uFramebuffer, coord).LOAD_SWIZZLE;
+			#endif
+			}
+
+			// Write-after-read hazard, just execution barrier here.
+			if (read_after_write)
+				barrier();
+
+			if (local_x < registers.extent.x)
+			{
+			#ifdef SCALED
+				// Wrap the native coordinate before selecting the subpixel.
+				ivec2 native_coord = ivec2(dst_x + local_x, registers.dst.y + y);
+				ivec2 coord = registers.scaling * (native_coord & ivec2(1023, 511)) + offset;
+			#else
+				ivec2 coord = (registers.scaling * ivec2(dst_x + local_x, registers.dst.y + y) + offset) & mask;
+			#endif
+#ifdef MASKED
+				DECL_MASK_CACHE;
+			#ifdef MSAA
+				mask_cache = imageLoad(uFramebuffer, coord, int(gl_WorkGroupID.z)).LOAD_SWIZZLE;
+			#else
+				mask_cache = imageLoad(uFramebuffer, coord).LOAD_SWIZZLE;
+			#endif
+				if (TEST_CACHE(mask_cache))
+			{
+				#ifdef MSAA
+					imageStore(uFramebuffer, coord, int(gl_WorkGroupID.z), STORE_CACHE);
+				#else
+					imageStore(uFramebuffer, coord, STORE_CACHE);
+				#endif
+			 }
+#else
+			#ifdef MSAA
+				imageStore(uFramebuffer, coord, int(gl_WorkGroupID.z), STORE_CACHE);
+			#else
+				imageStore(uFramebuffer, coord, STORE_CACHE);
+			#endif
+#endif
+			}
+
+			memoryBarrierImage();
+			barrier();
+		}
+	}
+}
+

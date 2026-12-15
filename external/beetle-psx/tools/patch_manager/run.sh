@@ -1,0 +1,150 @@
+#!/bin/sh
+# Patch Manager lane: patch_manager.c by itself, then the built core with
+# a disc of each serial that has patches (see patch_manager_test.c).
+#
+# usage: tools/patch_manager/run.sh [core]
+#   core defaults to the core in the tree root (MSYS2: the .dll)
+set -e
+cd "$(dirname "$0")/../.."
+CC="${CC:-cc}"
+
+case "$(uname -s)" in
+   MINGW*|MSYS*|CYGWIN*)
+      CORE="${1:-mednafen_psx_libretro.dll}"
+      HOST=tools/patch_manager/patch_manager_test.exe
+      LIBS=""
+      ;;
+   *)
+      CORE="${1:-./mednafen_psx_libretro.so}"
+      HOST=tools/patch_manager/patch_manager_test
+      LIBS="-ldl"
+      ;;
+esac
+
+[ -f "$CORE" ] || { echo "no core at $CORE - build it first (make)"; exit 2; }
+case "$CORE" in
+   /*) ;;
+   *) CORE="$(pwd)/$CORE" ;;
+esac
+
+# the option keys are the core's: a hardware build has its own prefix
+case "$CORE" in
+   *_hw_*) DEFS="-DHAVE_HW" ;;
+   *) DEFS="" ;;
+esac
+
+$CC -std=c89 -pedantic -Wall -Wno-long-long -O1 $DEFS ${SANITIZE:-} \
+   -Ilibretro-common/include \
+   -o "$HOST" tools/patch_manager/patch_manager_test.c \
+   patch_manager/patch_manager.c $LIBS
+
+# Wipeout's Expansion RAM cache, its code on the host
+$CC -std=c89 -pedantic -Wall -O1 ${SANITIZE:-} \
+   -o tools/patch_manager/wo_xram_test tools/patch_manager/wo_xram_test.c
+${RUN:-} tools/patch_manager/wo_xram_test
+
+# Final Fantasy VII's modules kept in Expansion RAM, its code on the host
+$CC -std=c89 -pedantic -Wall -O1 ${SANITIZE:-} \
+   -o tools/patch_manager/ff_xram_test tools/patch_manager/ff_xram_test.c
+${RUN:-} tools/patch_manager/ff_xram_test
+
+# Ridge Racer's files read from the disc image, its code on the host
+$CC -std=c89 -pedantic -Wall -O1 ${SANITIZE:-} \
+   -o tools/patch_manager/rr_fio_test tools/patch_manager/rr_fio_test.c
+${RUN:-} tools/patch_manager/rr_fio_test
+
+# Ridge Racer Revolution's files read from the disc image, its code on
+# the host
+$CC -std=c89 -pedantic -Wall -O1 ${SANITIZE:-} \
+   -o tools/patch_manager/rrr_fio_test tools/patch_manager/rrr_fio_test.c
+${RUN:-} tools/patch_manager/rrr_fio_test
+
+# Wipeout's Graphics Enhancements far scenery, its plain-C parts
+$CC -std=c89 -pedantic -Wall -O1 ${SANITIZE:-} \
+   -o tools/patch_manager/wo_gfx_test tools/patch_manager/wo_gfx_test.c
+${RUN:-} tools/patch_manager/wo_gfx_test
+
+# Geometry Correction (Internal)'s picture tables
+$CC -std=c89 -pedantic -Wall -O1 ${SANITIZE:-} \
+   -o tools/patch_manager/pgxp_picture_test tools/patch_manager/pgxp_picture_test.c
+${RUN:-} tools/patch_manager/pgxp_picture_test
+
+# Geometry Correction's writes for the games that copy corners through
+# CPU registers (Wipeout, Ridge Racer Revolution)
+$CC -std=c89 -pedantic -Wall -O1 ${SANITIZE:-} -I. \
+   -o tools/patch_manager/geom_writes_test tools/patch_manager/geom_writes_test.c
+${RUN:-} tools/patch_manager/geom_writes_test
+
+# Burning Road's view between ticks, its plain-C part
+$CC -std=c89 -pedantic -Wall -O1 ${SANITIZE:-} -I. \
+   -o tools/patch_manager/br_camera_test tools/patch_manager/br_camera_test.c -lm
+${RUN:-} tools/patch_manager/br_camera_test
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+HOST="$(pwd)/$HOST"
+
+fail=0
+for serial in SCUS-94300 SCES-00001 SLPS-00001 SLUS-90049 SCUS-94301 SLUS-00214 SCES-00242 SLPS-00150 SCUS-94163 SCUS-94164 SCUS-94165 SLUS-00324 SLES-00345 SLPS-00518; do
+   "$HOST" unit "$serial" || fail=1
+   (cd "$WORK" && ${RUN:-} "$HOST" core "$CORE" "$serial") || fail=1
+done
+"$HOST" fpstype || fail=1
+# the European disc's three serials: the patches (the core's own run is
+# the NTSC rates')
+for serial in SCES-00867 SCES-10867 SCES-20867; do
+   "$HOST" unit "$serial" || fail=1
+done
+# patch memory, which is the same for every game with patches
+for dynarec in disabled execute; do
+   (cd "$WORK" && ${RUN:-} "$HOST" pmem "$CORE" SCUS-94300 $dynarec) || fail=1
+   (cd "$WORK" && ${RUN:-} "$HOST" pmem-pgxp "$CORE" SCUS-94300 $dynarec) || fail=1
+   (cd "$WORK" && ${RUN:-} "$HOST" stray "$CORE" SCUS-94300 $dynarec) || fail=1
+done
+# free code and free sections, for every game with patches, on both CPU
+# cores
+for serial in SCUS-94300 SCUS-94301 SLUS-00214 SCES-00242 SLPS-00150; do
+   for dynarec in disabled execute; do
+      (cd "$WORK" && ${RUN:-} "$HOST" free "$CORE" "$serial" $dynarec) || fail=1
+   done
+done
+# GameShark parsing, slot lifecycle, and undo across a saved free section.
+for dynarec in disabled execute; do
+   (cd "$WORK" && ${RUN:-} "$HOST" cheats "$CORE" $dynarec) || fail=1
+done
+# a patch that keeps the console's time, at every setting, on an NTSC and
+# a PAL console (the lane's own patch and discs)
+for dynarec in disabled execute; do
+   (cd "$WORK" && ${RUN:-} "$HOST" stock "$CORE" $dynarec) || fail=1
+done
+# pictures a patch has the core present: drawn by a program in a free
+# section, shown at their presents, nothing of them left in the console;
+# inline and on the GPU thread, at the console's resolution and above it
+for dynarec in disabled execute; do
+   (cd "$WORK" && ${RUN:-} "$HOST" picture "$CORE" $dynarec) || fail=1
+done
+# interrupts at a patch's hook: where and as without it
+for dynarec in disabled execute; do
+   (cd "$WORK" && ${RUN:-} "$HOST" hook "$CORE" $dynarec) || fail=1
+done
+# a store in a branch delay slot over code the dynarec has compiled
+for dynarec in disabled execute; do
+   (cd "$WORK" && ${RUN:-} "$HOST" dsstore "$CORE" $dynarec) || fail=1
+done
+# loads and stores where nothing is mapped, which the dynarec goes on with
+for dynarec in disabled execute; do
+   (cd "$WORK" && ${RUN:-} "$HOST" unmapped "$CORE" $dynarec) || fail=1
+done
+# the CPU clock option and the devices' time, which is the same without
+# patches
+for dynarec in disabled execute; do
+   (cd "$WORK" && ${RUN:-} "$HOST" clock "$CORE" $dynarec) || fail=1
+done
+# polling loops: each game's listed wait, turns run against turns passed
+for serial in SCUS-94300 SCUS-94301 SLUS-00214 SCES-00242 SLPS-00150 SLUS-00324 SLES-00345 SLPS-00518; do
+   for dynarec in disabled execute; do
+      (cd "$WORK" && ${RUN:-} "$HOST" wait "$CORE" "$serial" $dynarec) || fail=1
+   done
+done
+rm -f "$HOST"
+exit $fail

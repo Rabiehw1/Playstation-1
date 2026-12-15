@@ -1,0 +1,385 @@
+SOURCES_C   :=
+
+DEPS_DIR     := $(CORE_DIR)/deps
+LIBRETRO_COMM_DIR := $(CORE_DIR)/libretro-common
+MEDNAFEN_DIR := $(CORE_DIR)/mednafen
+CORE_EMU_DIR := $(MEDNAFEN_DIR)/psx
+CDROM_DIR    := $(MEDNAFEN_DIR)/cdrom
+
+# CHD images are read by libretro-common's clean-room rchd reader
+# (formats/chd/rchd.c). Its hunk codecs come from the same tree: zlib-format
+# hunks through encoding_deflate.c, LZMA through r7z_lzma.c, FLAC through
+# rflac.c, zstd through encoding_rzstd.c, and the version 5 map through
+# encoding_huffman.c, which every image needs to open at all.
+CHD_SOURCES_C = \
+                     $(LIBRETRO_COMM_DIR)/formats/chd/rchd.c \
+                     $(LIBRETRO_COMM_DIR)/encodings/encoding_huffman.c \
+                     $(LIBRETRO_COMM_DIR)/encodings/encoding_rzstd.c $(LIBRETRO_COMM_DIR)/encodings/encoding_xxh64.c \
+                     $(LIBRETRO_COMM_DIR)/streams/trans_stream_rzstd.c \
+                     $(LIBRETRO_COMM_DIR)/formats/7z/r7z_lzma.c \
+                     $(LIBRETRO_COMM_DIR)/formats/flac/rflac.c \
+                     $(LIBRETRO_COMM_DIR)/encodings/encoding_deflate.c \
+                     $(LIBRETRO_COMM_DIR)/features/features_cpu.c \
+                     $(LIBRETRO_COMM_DIR)/vfs/vfs_prefetch.c
+
+
+# Image decoders for the shared RHI HD-texture replacement system (rhi/rhi_tt.c).
+# Replacement packs may use PNG, JPEG, BMP, TGA, WEBP or DDS; dumps are written
+# as PNG through rpng_encode. Both PNG directions go through trans_stream's
+# clean-room DEFLATE backend (encodings/encoding_deflate.c, built with the CHD
+# sources) - HAVE_ZLIB is deliberately left undefined so the backend getters
+# resolve to it. Decoding goes through the
+# image_texture / image_transfer front end; rjpeg's runtime SIMD kernel
+# selection needs features_cpu, and rwebp's lossy path needs the rvp8 decoder.
+IMAGE_FORMAT_SOURCES_C = \
+		 $(LIBRETRO_COMM_DIR)/formats/image_texture.c $(LIBRETRO_COMM_DIR)/streams/image_texture_file.c \
+		 $(LIBRETRO_COMM_DIR)/formats/image_transfer.c \
+		 $(LIBRETRO_COMM_DIR)/formats/png/rpng.c \
+		 $(LIBRETRO_COMM_DIR)/formats/png/rpng_encode.c \
+		 $(LIBRETRO_COMM_DIR)/file/rpng_file.c \
+		 $(LIBRETRO_COMM_DIR)/formats/png/rpng_apng.c \
+		 $(LIBRETRO_COMM_DIR)/formats/jpeg/rjpeg.c \
+		 $(LIBRETRO_COMM_DIR)/formats/bmp/rbmp.c \
+		 $(LIBRETRO_COMM_DIR)/formats/tga/rtga.c \
+		 $(LIBRETRO_COMM_DIR)/formats/webp/rwebp.c \
+		 $(LIBRETRO_COMM_DIR)/formats/vp8/rvp8.c \
+		 $(LIBRETRO_COMM_DIR)/formats/dds/rdds.c \
+		 $(LIBRETRO_COMM_DIR)/streams/trans_stream.c \
+		 $(LIBRETRO_COMM_DIR)/streams/trans_stream_pipe.c \
+		 $(LIBRETRO_COMM_DIR)/streams/trans_stream_deflate.c \
+		 $(LIBRETRO_COMM_DIR)/streams/interface_stream.c \
+		 $(LIBRETRO_COMM_DIR)/streams/memory_stream.c \
+		 $(LIBRETRO_COMM_DIR)/streams/rzip_stream.c \
+		 $(LIBRETRO_COMM_DIR)/streams/chd_stream.c
+
+IMAGE_FORMAT_FLAGS = -DHAVE_RPNG -DHAVE_RJPEG -DHAVE_RBMP -DHAVE_RTGA \
+		 -DHAVE_RWEBP -DHAVE_RDDS
+
+ifeq ($(HAVE_OPENGL), 1)
+   ifeq ($(GLES3), 1)
+      GLFLAGS  := -DHAVE_OPENGLES -DHAVE_OPENGLES3
+      CFLAGS   += $(GLFLAGS)
+      SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
+   else ifeq ($(GLES), 1)
+      GLFLAGS  := -DHAVE_OPENGLES -DHAVE_OPENGLES2
+      CFLAGS   += $(GLFLAGS)
+      SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es2.c
+   else
+      GLFLAGS   := -DHAVE_OPENGL -DCORE
+      CFLAGS    += $(GLFLAGS)
+      SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_gl.c
+   endif
+
+   SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/rglgen.c
+
+   SOURCES_C += $(CORE_DIR)/rhi/rhi_lib_gl.c
+endif
+
+INCFLAGS := -I$(CORE_DIR) \
+            -I$(MEDNAFEN_DIR) \
+            -I$(MEDNAFEN_DIR)/include \
+            -I$(LIBRETRO_COMM_DIR)/include
+
+ifneq (,$(findstring msvc,$(platform)))
+   INCFLAGS += -I$(CORE_DIR)/msvc
+endif
+
+FLAGS += -DHAVE_PBP
+
+ifeq ($(NEED_THREADING), 1)
+   FLAGS += -DWANT_THREADING -DHAVE_THREADS
+endif
+
+ifeq ($(NEED_DEINTERLACER), 1)
+   FLAGS += -DNEED_DEINTERLACER
+endif
+
+ifeq ($(IS_X86), 1)
+   FLAGS += -DARCH_X86
+endif
+
+ifeq ($(NEED_BPP), 8)
+   FLAGS += -DWANT_8BPP
+endif
+
+ifeq ($(NEED_BPP), 16)
+   FLAGS += -DWANT_16BPP
+endif
+
+ifeq ($(NEED_BPP), 32)
+   FLAGS += -DWANT_32BPP
+endif
+
+ifeq ($(NO_COMPUTED_GOTO), 1)
+   FLAGS += -DNO_COMPUTED_GOTO
+endif
+
+ifeq ($(NEED_CD), 1)
+   FLAGS += -DNEED_CD
+endif
+
+ifeq ($(HAVE_CHD), 1)
+   # HAVE_RCHD selects rchd for chd_stream.c as well; the HAVE_RCHD_*
+   # flags name the hunk codecs it is built with.
+   FLAGS += -DHAVE_CHD -DHAVE_RCHD -DHAVE_RCHD_DEFLATE -DHAVE_RCHD_LZMA \
+            -DHAVE_RCHD_FLAC -DHAVE_RCHD_ZSTD -DHAVE_RFLAC -DHAVE_RZSTD
+endif
+
+ifeq ($(HAVE_LIGHTREC), 1)
+   FLAGS += -DHAVE_LIGHTREC
+
+   ifeq ($(LIGHTREC_LOG_LEVEL),)
+       FLAGS += -DLOG_LEVEL=3 \
+                -DENABLE_DISASSEMBLER=0
+   else
+       ifeq ($(LIGHTREC_LOG_LEVEL), 4)
+           FLAGS += -DLOG_LEVEL=4 \
+                    -DENABLE_DISASSEMBLER=1
+       else
+           FLAGS += -DLOG_LEVEL=$(LIGHTREC_LOG_LEVEL) \
+                    -DENABLE_DISASSEMBLER=0
+       endif
+   endif
+
+   ifeq ($(NO_GCC), 1)
+       FLAGS += -DHAS_DEFAULT_ELM=0
+   else
+       FLAGS += -DHAS_DEFAULT_ELM=1
+   endif
+
+   ifeq ($(THREADED_RECOMPILER), 0)
+       FLAGS += -DENABLE_THREADED_COMPILER=0
+   else
+       FLAGS += -DENABLE_THREADED_COMPILER=1
+   endif
+
+   ifneq (,$(findstring win,$(platform)))
+       FLAGS += -DLIGHTREC_STATIC=1
+       INCFLAGS += -isystem$(DEPS_DIR)/mman
+   endif
+
+   INCFLAGS += -I$(DEPS_DIR)/lightning/include \
+               -I$(DEPS_DIR)/lightrec \
+               -I$(CORE_DIR)/include \
+               -include $(CORE_DIR)/include/debug.h
+endif
+
+   SOURCES_C += $(CORE_EMU_DIR)/cpu.c \
+                $(CORE_EMU_DIR)/cdc.c \
+                $(CORE_EMU_DIR)/vcd.c \
+                $(LIBRETRO_COMM_DIR)/formats/mpeg1/rmpeg1_ps.c \
+                $(LIBRETRO_COMM_DIR)/formats/mpeg1/rmpeg1_video.c \
+                $(LIBRETRO_COMM_DIR)/formats/mp3/rmp3.c \
+                $(CORE_EMU_DIR)/frontio.c \
+                $(CORE_EMU_DIR)/gpu.c \
+                $(CORE_EMU_DIR)/gpu_draw_0.c \
+                $(CORE_EMU_DIR)/gpu_draw_1.c \
+                $(CORE_EMU_DIR)/gpu_draw_2.c \
+                $(CORE_EMU_DIR)/gpu_draw_3.c
+
+   # CD audio tracks decode through libretro-common's rvorbis, the
+   # integer clean-room Vorbis decoder (deterministic s16 output).
+   SOURCES_C +=   $(LIBRETRO_COMM_DIR)/formats/vorbis/rvorbis.c
+
+   SOURCES_C +=   $(CDROM_DIR)/CDAccess.c \
+                  $(CDROM_DIR)/CDAccess_CCD.c \
+                  $(CDROM_DIR)/CDAccess_Image.c \
+                  $(CDROM_DIR)/CDAccess_PBP.c \
+                  $(CDROM_DIR)/audioreader.c \
+                  $(CDROM_DIR)/cdromif.c \
+                  $(CDROM_DIR)/cdaccess_track.c \
+                  $(CDROM_DIR)/CDUtility.c \
+                  $(CDROM_DIR)/galois.c \
+                  $(CDROM_DIR)/l-ec.c \
+                  $(CDROM_DIR)/lec.c \
+                  $(CDROM_DIR)/recover-raw.c \
+                  $(CDROM_DIR)/edc_crc32.c
+
+   SOURCES_C += $(CORE_DIR)/libretro.c \
+                $(CORE_DIR)/libretro_game_database.c \
+                $(CORE_DIR)/patch_manager/patch_manager.c
+
+   SOURCES_C +=   $(MEDNAFEN_DIR)/mempatcher.c \
+                  $(MEDNAFEN_DIR)/general.c \
+                  $(MEDNAFEN_DIR)/error.c \
+                  $(MEDNAFEN_DIR)/video/Deinterlacer.c \
+                  $(CORE_DIR)/input.c \
+                  $(CORE_DIR)/mc_async.c \
+                  $(CORE_DIR)/input_compatibility.c \
+                  $(CORE_EMU_DIR)/dma.c \
+                  $(CORE_EMU_DIR)/gpu_polygon_sub.c \
+                  $(CORE_EMU_DIR)/gte.c \
+                  $(CORE_EMU_DIR)/irq.c \
+                  $(CORE_EMU_DIR)/mdec.c \
+                  $(CORE_EMU_DIR)/sio.c \
+                  $(CORE_EMU_DIR)/spu.c \
+                  $(CORE_EMU_DIR)/timer.c \
+                  $(CORE_DIR)/rhi/rhi_intf.c \
+                  $(CORE_DIR)/rhi/hdr_display.c \
+                  $(CORE_DIR)/rhi/rhi_defer.c \
+                  $(MEDNAFEN_DIR)/cdstream.c \
+                  $(MEDNAFEN_DIR)/settings.c \
+                  $(MEDNAFEN_DIR)/state.c
+
+   ifneq ($(RHI_DUMP),)
+      SOURCES_C   += $(CORE_DIR)/rhi/rhi_dump.c
+      CFLAGS      += -DRHI_DUMP
+   endif
+
+   # HAVE_TRACE: env-gated diagnostic tracing of VRAM-mutating ops.
+   # Unset by default - the trace facility is then completely absent
+   # from the build (no source compiled, no symbols, no rodata, no
+   # call instructions emitted at hooked sites). Set HAVE_TRACE=1 to
+   # include it; tracing is then ALSO env-gated at runtime by setting
+   # BEETLE_PSX_TRACE in the environment, see rhi/tt_trace.h.
+   ifeq ($(HAVE_TRACE), 1)
+      SOURCES_C   += $(CORE_DIR)/rhi/tt_trace.c
+      CFLAGS      += -DHAVE_TRACE
+   endif
+
+   # Shared HD-texture replacement/tracking engine (rhi/rhi_tt.c): used by both
+   # the GL and Vulkan RHI backends, so it is built whenever either HW renderer
+   # is. Image decode/encode goes through the libretro-common formats front end
+   # (IMAGE_FORMAT_SOURCES_C above). Gate on the renderer switches directly and
+   # publish the defines through FLAGS: SET_HAVE_HW and CFLAGS are
+   # top-level-Makefile conventions that the jni (ndk-build) build never sets -
+   # it assigns HAVE_OPENGL/HAVE_VULKAN itself and consumes SOURCES_* + FLAGS
+   # only, so the previous gating left rhi_tt.c and the decoders out of the
+   # Android link entirely.
+   ifneq (,$(filter 1,$(HAVE_OPENGL) $(HAVE_VULKAN)))
+      FLAGS       += -DTEXTURE_DUMPING_ENABLED $(IMAGE_FORMAT_FLAGS)
+      SOURCES_C   += $(CORE_DIR)/rhi/rhi_tt.c \
+                     $(CORE_DIR)/rhi/tt_io_channel.c \
+                     $(CORE_DIR)/rhi/hdr_transform.c \
+                     $(CORE_DIR)/rhi/hdr_aces2.c \
+                     $(IMAGE_FORMAT_SOURCES_C)
+
+      # Same MSVC-C89 discipline as the Vulkan TU (see below).
+      $(CORE_DIR)/rhi/rhi_tt.o: CFLAGS += -Werror=declaration-after-statement
+      $(CORE_DIR)/rhi/hdr_transform.o: CFLAGS += -Werror=declaration-after-statement
+      $(CORE_DIR)/rhi/hdr_aces2.o: CFLAGS += -Werror=declaration-after-statement
+   endif
+
+   ifeq ($(HAVE_VULKAN), 1)
+      SOURCES_C   += $(CORE_DIR)/rhi/rhi_lib_vulkan.c \
+                     $(CORE_DIR)/rhi/rhi_upscaler.c
+
+      # The Vulkan RHI TU targets MSVC C89, which rejects declarations after
+      # statements. GCC/Clang only diagnose this under an explicit flag, so make
+      # it a hard error for this one object (target-specific, no global impact).
+      $(CORE_DIR)/rhi/rhi_lib_vulkan.o: CFLAGS += -Werror=declaration-after-statement
+      $(CORE_DIR)/rhi/rhi_upscaler.o: CFLAGS += -Werror=declaration-after-statement
+
+      # Khronos Vulkan headers (include/vulkan); the core needs no system ones.
+      EXTRA_INCLUDES += -I$(CORE_DIR)/include
+
+      ifneq ($(VULKAN_DEBUG),)
+         FLAGS += -DVULKAN_DEBUG
+      endif
+   endif
+
+   ifneq ($(STATIC_LINKING), 1)
+      SOURCES_C +=   $(LIBRETRO_COMM_DIR)/streams/file_stream.c \
+                     $(LIBRETRO_COMM_DIR)/streams/file_stream_transforms.c \
+                     $(LIBRETRO_COMM_DIR)/file/file_path.c \
+                     $(LIBRETRO_COMM_DIR)/file/file_path_io.c \
+                     $(LIBRETRO_COMM_DIR)/file/retro_dirent.c \
+                     $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c \
+                     $(LIBRETRO_COMM_DIR)/lists/dir_list.c \
+                     $(LIBRETRO_COMM_DIR)/lists/string_list.c \
+                     $(LIBRETRO_COMM_DIR)/string/stdstring.c \
+                     $(LIBRETRO_COMM_DIR)/string/rstrtod.c \
+                     $(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
+                     $(LIBRETRO_COMM_DIR)/compat/fopen_utf8.c \
+                     $(LIBRETRO_COMM_DIR)/compat/compat_strcasestr.c \
+                     $(LIBRETRO_COMM_DIR)/compat/compat_posix_string.c \
+                     $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
+                     $(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
+                     $(LIBRETRO_COMM_DIR)/memmap/memalign.c \
+                     $(LIBRETRO_COMM_DIR)/time/rtime.c \
+                     $(LIBRETRO_COMM_DIR)/hash/lrc_hash.c \
+                     $(LIBRETRO_COMM_DIR)/formats/data_transfer.c $(LIBRETRO_COMM_DIR)/streams/data_transfer_file.c \
+                     $(LIBRETRO_COMM_DIR)/memmap/memmap.c
+
+      ifeq ($(HAVE_CDROM), 1)
+         CFLAGS    += -DHAVE_CDROM
+         SOURCES_C += $(LIBRETRO_COMM_DIR)/cdrom/cdrom.c \
+                      $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation_cdrom.c
+
+         ifeq ($(CDROM_DEBUG), 1)
+            CFLAGS += -DCDROM_DEBUG
+         endif
+      endif
+
+      ifeq ($(NEED_THREADING), 1)
+         SOURCES_C += $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
+                      $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
+                      $(LIBRETRO_COMM_DIR)/queues/retro_spsc.c \
+                      $(LIBRETRO_COMM_DIR)/queues/retro_waitable_spsc.c
+      endif
+
+   endif
+
+SOURCES_C +=   $(CORE_DIR)/pgxp/pgxp_cpu.c \
+               $(CORE_DIR)/pgxp/pgxp_cpu_dispatch.c \
+               $(CORE_DIR)/pgxp/pgxp_gpu.c \
+               $(CORE_DIR)/pgxp/pgxp_gte.c \
+               $(CORE_DIR)/pgxp/pgxp_main.c \
+               $(CORE_DIR)/pgxp/pgxp_mem.c \
+               $(CORE_DIR)/pgxp/pgxp_value.c
+
+ifeq ($(HAVE_CHD), 1)
+   SOURCES_C += $(CHD_SOURCES_C)
+
+   SOURCES_C += $(CDROM_DIR)/CDAccess_CHD.c
+else
+   # The built-in OpenBIOS and the Vulkan renderer's shader modules are zstd
+   # frames; the CHD sources bring the decoder where they are built
+   SOURCES_C += $(LIBRETRO_COMM_DIR)/encodings/encoding_rzstd.c \
+                $(LIBRETRO_COMM_DIR)/encodings/encoding_xxh64.c
+endif ## ifeq ($(HAVE_CHD), 1)
+
+ifeq ($(HAVE_LIGHTREC), 1)
+   SOURCES_C +=   $(DEPS_DIR)/lightning/lib/jit_disasm.c \
+                  $(DEPS_DIR)/lightning/lib/jit_memory.c \
+                  $(DEPS_DIR)/lightning/lib/jit_names.c \
+                  $(DEPS_DIR)/lightning/lib/jit_note.c \
+                  $(DEPS_DIR)/lightning/lib/jit_print.c \
+                  $(DEPS_DIR)/lightning/lib/jit_size.c \
+                  $(DEPS_DIR)/lightning/lib/lightning.c \
+                  $(DEPS_DIR)/lightrec/blockcache.c \
+                  $(DEPS_DIR)/lightrec/constprop.c \
+                  $(DEPS_DIR)/lightrec/emitter.c \
+                  $(DEPS_DIR)/lightrec/interpreter.c \
+                  $(DEPS_DIR)/lightrec/lightrec.c \
+                  $(DEPS_DIR)/lightrec/memmanager.c \
+                  $(DEPS_DIR)/lightrec/optimizer.c \
+                  $(DEPS_DIR)/lightrec/reaper.c \
+                  $(DEPS_DIR)/lightrec/regcache.c \
+                  $(DEPS_DIR)/lightrec/tlsf/tlsf.c
+
+   ifeq ($(THREADED_RECOMPILER), 1)
+      SOURCES_C +=   $(DEPS_DIR)/lightrec/recompiler.c
+   endif
+
+   ifeq ($(LIGHTREC_LOG_LEVEL), 4)
+      SOURCES_C +=   $(DEPS_DIR)/lightrec/disassembler.c
+   endif
+
+   ifneq (,$(findstring win,$(platform)))
+   endif
+
+endif ##ifeq ($(HAVE_LIGHTREC), 1)
+
+# The hybrid VFS only exists for dynamically loaded builds: statically
+# linked frontends share one libretro-common with the core (the hybrid is
+# semantically void there), and vfs_hybrid.o's reference to
+# filestream_set_mapped_ptr_cb can pull this tree's file_stream.o into
+# symbol collision with griffin.
+# retro_dirent.c is already listed in the non-static block above; listing it
+# twice is harmless where the object list gets sorted, but ndk-build feeds
+# LOCAL_SRC_FILES to the linker verbatim and every symbol in it comes up
+# duplicated.
+ifneq ($(STATIC_LINKING), 1)
+SOURCES_C += $(LIBRETRO_COMM_DIR)/vfs/vfs_hybrid.c
+endif

@@ -1,0 +1,25 @@
+Third-party code in Scarab
+
+beetle-psx/
+  Beetle PSX HW, https://github.com/libretro/beetle-psx-libretro
+  commit 194284b2fdd9969bbda423fb59a16e2601fcdd02 (15 December 2026)
+  GPL-2.0 (COPYING). Includes the parallel-psx renderer (rhi/COPYING.parallel-psx),
+  Lightrec and GNU Lightning (deps/, LGPL) and OpenBIOS (deps/openbios, MIT).
+  Removed: .github/, .gitlab-ci.yml, appveyor.yml, AGENTS.md (upstream CI and notes).
+  Changed for Scarab, all behind SCARAB / SCARAB_OPENBIOS_ONLY:
+    - libretro.c, firmware_is_present(): never looks for a console BIOS file, so the
+      core always decodes its built-in OpenBIOS.
+    - Makefile: SCARAB=1 defines SCARAB_OPENBIOS_ONLY and, on Windows, links with
+      -static so the DLL needs no MinGW runtime DLLs.
+
+imgui/
+  Dear ImGui 1.91.5, https://github.com/ocornut/imgui, MIT (LICENSE.txt).
+  Core files only.
+
+stb/
+  stb_image_write.h, https://github.com/nothings/stb
+  commit 21866938dc8288aec83f31bb02e655a0d3847cd7, MIT or public domain (LICENSE).
+
+../data/fonts/
+  Roboto and Roboto Condensed (Apache 2.0), Material Symbols (Apache 2.0),
+  Font Awesome 6 Free solid (SIL OFL 1.1). Licences beside the fonts.

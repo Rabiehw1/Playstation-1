@@ -11,10 +11,12 @@ Scarab is released for 64-bit Windows only. Every push to `main` builds a releas
 
 ## Games and the BIOS
 
-Scarab never uses a console BIOS. Games run on the core's built-in
-[OpenBIOS](https://github.com/grumpycoders/pcsx-redux/tree/main/src/mips/openbios), an
-open-source replacement written from scratch, so there is nothing to find or copy. Nearly
-every game runs on it; a few that rely on details of Sony's BIOS do not start.
+Scarab never uses a console BIOS. Games run on Scarab BIOS, built into the core: our
+version of [OpenBIOS](https://github.com/pcsx-redux/nugget/tree/main/openbios), the
+open-source PlayStation BIOS the PCSX-Redux authors wrote from scratch. There is nothing
+to find or copy. Nearly every game runs on it; a few that rely on details of Sony's BIOS
+do not start. Its source is in `external/scarab-bios` (see `SCARAB.md` there), and every
+release builds it from that source.
 
 Games load from `.cue`/`.bin`, `.chd`, `.pbp`, `.ccd`, `.toc`, `.m3u` (multi-disc sets)
 and PlayStation executables (`.exe`).
@@ -70,6 +72,7 @@ The core is built with its own Makefile and MinGW-w64; the front end with CMake 
 MSVC (SDL2 from vcpkg). See `.github/workflows/scarab-release.yml`.
 
 ```
+sh external/scarab-bios/build.sh    # Scarab BIOS, into the core (needs gcc-mipsel-linux-gnu)
 cd external/beetle-psx
 make platform=win HAVE_HW=1 SCARAB=1 CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++
 # -> mednafen_psx_hw_libretro.dll, shipped as scarab-core.dll
@@ -78,7 +81,7 @@ cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpk
 cmake --build build
 ```
 
-`SCARAB=1` makes the core use its built-in OpenBIOS only and links it without MinGW
+`SCARAB=1` makes the core use its built-in Scarab BIOS only and links it without MinGW
 runtime DLLs. `-DSCARAB_DEV_LINUX=ON` builds the front end on Linux for development and
 the automated tests (`scarab --headless --frames N --dump DIR`); Linux is not released.
 

@@ -1,0 +1,35 @@
+#!/bin/sh
+# Builds Scarab BIOS (OpenBIOS, with Scarab's changes) and installs it into the
+# core: external/beetle-psx/deps/openbios/openbios.bin and openbios.bin.h, which
+# the core decodes into its BIOS ROM.
+#
+# Needs a MIPS cross-compiler: on Ubuntu, gcc-mipsel-linux-gnu and
+# g++-mipsel-linux-gnu (PREFIX and FORMAT below suit those; a mipsel-none-elf
+# toolchain works with PREFIX=mipsel-none-elf FORMAT=elf32-littlemips).
+#
+#   sh external/scarab-bios/build.sh
+set -e
+HERE="$(cd "$(dirname "$0")" && pwd)"
+DEPS="$HERE/../beetle-psx/deps/openbios"
+PREFIX="${PREFIX:-mipsel-linux-gnu}"
+FORMAT="${FORMAT:-elf32-tradlittlemips}"
+JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
+
+# Build in a copy, so the source tree stays clean.
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+cp -R "$HERE/." "$WORK/"
+# The build folder's path is mapped away so the image (whose build id covers the
+# debug information) comes out the same wherever it is built.
+MAP="-ffile-prefix-map=$WORK=/scarab-bios"
+make -C "$WORK/openbios" -j"$JOBS" PREFIX="$PREFIX" FORMAT="$FORMAT" \
+	CC="$PREFIX-gcc $MAP" CXX="$PREFIX-g++ $MAP"
+
+BIN="$WORK/openbios/openbios.bin"
+if ! grep -a -q "PS-X Realtime Kernel Scarab BIOS" "$BIN"; then
+	echo "build.sh: the image has no Scarab BIOS banner" >&2
+	exit 1
+fi
+cp "$BIN" "$DEPS/openbios.bin"
+sh "$DEPS/convert.sh"
+echo "Scarab BIOS: $(sha256sum "$DEPS/openbios.bin" | cut -d' ' -f1)"

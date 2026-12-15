@@ -1,0 +1,53 @@
+# Scarab BIOS
+
+Scarab BIOS is the PlayStation BIOS Scarab runs games on. It is
+[OpenBIOS](https://github.com/pcsx-redux/nugget/tree/main/openbios), the open-source
+PlayStation BIOS written from scratch by the PCSX-Redux authors, with Scarab's changes.
+No part of it comes from Sony's BIOS.
+
+## Credits and licence
+
+OpenBIOS, and the rest of this folder, is copyright (C) 2019-2026 PCSX-Redux authors
+and released under the MIT License (`LICENSE`). Scarab's changes are copyright (C) 2026
+Scarab contributors and released under the same MIT License. Both notices go with every
+copy of Scarab BIOS, in source or built into Scarab.
+
+Third-party parts it builds with:
+
+- EASTL and EABase (`third_party/`), BSD 3-Clause (their `LICENSE` files and
+  `third_party/EASTL/3RDPARTYLICENSES.TXT`).
+
+## Source
+
+From [pcsx-redux/nugget](https://github.com/pcsx-redux/nugget) at commit
+`8a116567ad5202c53161266eaa2b9cc80460c689`, the version PCSX-Redux build
+30495.20261107.24 uses. Only what the BIOS build needs is kept: `openbios`, `common`,
+`monitor` (headers the kernel includes), `shello` (the boot animation), `shell` (its
+music), `modplayer`, `psyqo` (without its examples), EASTL and EABase (without tests,
+benchmarks and documentation), and the shared build files. nugget's own README is
+`NUGGET-README.md`.
+
+## Scarab's changes
+
+- `openbios/main/main.c`: the kernel's start-up banner reads
+  "PS-X Realtime Kernel Scarab BIOS" and credits OpenBIOS and Scarab.
+- `openbios/kernel/misc.c`: GetSystemInfo(2) names the kernel "Scarab BIOS".
+
+The eight-byte "OpenBIOS" mark near the start of the ROM (`openbios/boot/psx.s`) is
+left as it is: tools use it to recognise this family of BIOSes.
+
+The core finds Scarab BIOS's shell call by its banner (`find_bios_shell_call` in
+`external/beetle-psx/libretro.c`), which it needs to start `.exe` programs. Keep the two
+in step if the banner changes.
+
+## Building
+
+```
+sh external/scarab-bios/build.sh
+```
+
+This builds the BIOS with a MIPS cross-compiler (on Ubuntu, `gcc-mipsel-linux-gnu` and
+`g++-mipsel-linux-gnu`) and installs it into the core as
+`external/beetle-psx/deps/openbios/openbios.bin` and `openbios.bin.h`. The build is
+reproducible: the same compiler gives the same image wherever it runs. Scarab's release
+build runs it, so the BIOS in every release is built from this folder.

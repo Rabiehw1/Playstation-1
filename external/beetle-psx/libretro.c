@@ -739,7 +739,7 @@ static bool firmware_is_present(unsigned region)
    /* Scarab: never look for a console BIOS file. Without one the core decodes its
     * built-in OpenBIOS (deps/openbios) into the BIOS ROM. */
    (void)region;
-   log_cb(RETRO_LOG_INFO, "Using the built-in OpenBIOS\n");
+   log_cb(RETRO_LOG_INFO, "Using the built-in Scarab BIOS (based on OpenBIOS)\n");
    return false;
 #endif
    /* C90 requires array sizes to be integer constant expressions; a
@@ -3672,14 +3672,18 @@ static void CDEject(void)
  * the BIOS unpatched. */
 static uint32_t find_bios_shell_call(void)
 {
-   static const char banner[] = "PS-X Realtime Kernel OpenBios";
+   /* Scarab BIOS is OpenBIOS under Scarab's name: its banner says so. */
+   static const char banner[]        = "PS-X Realtime Kernel OpenBios";
+   static const char scarab_banner[] = "PS-X Realtime Kernel Scarab BIOS";
    const uint8_t *rom         = BIOSROM->data8;
    const uint32_t blen        = sizeof(banner) - 1;
+   const uint32_t slen        = sizeof(scarab_banner) - 1;
    uint32_t off, site = 0;
    unsigned hits = 0;
 
    for (off = 0; off + blen <= bios_mapped_size; off++)
-      if (rom[off] == 'P' && !memcmp(rom + off, banner, blen))
+      if (rom[off] == 'P' && (!memcmp(rom + off, banner, blen) ||
+               (off + slen <= bios_mapped_size && !memcmp(rom + off, scarab_banner, slen))))
          break;
    if (off + blen > bios_mapped_size)
       return 0x6990;
@@ -3711,7 +3715,7 @@ static uint32_t find_bios_shell_call(void)
    }
    if (hits != 1)
    {
-      log_cb(RETRO_LOG_WARN, "OpenBIOS: shell call not found; Skip BIOS and EXE loading unavailable\n");
+      log_cb(RETRO_LOG_WARN, "Built-in BIOS: shell call not found; Skip BIOS and EXE loading unavailable\n");
       return 0;
    }
    return site;

@@ -56,7 +56,7 @@ jobs:
         echo "Scarab ${version} (${tag})" >> "$GITHUB_STEP_SUMMARY"
 
   core:
-    name: Build the core (Beetle PSX HW)
+    name: Build Scarab BIOS and the core (Beetle PSX HW)
     needs: tag
     runs-on: ubuntu-24.04
     steps:
@@ -64,10 +64,28 @@ jobs:
       with:
         persist-credentials: false
         ref: ${{ needs.tag.outputs.tag }}
-        sparse-checkout: external/beetle-psx
+        sparse-checkout: |
+          external/beetle-psx
+          external/scarab-bios
 
-    - name: Install MinGW-w64
-      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix
+    - name: Install MinGW-w64 and the MIPS cross-compiler
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix \
+          gcc-mipsel-linux-gnu g++-mipsel-linux-gnu
+
+    - name: Build Scarab BIOS
+      run: |
+        # The BIOS in every release is built from external/scarab-bios.
+        cp external/beetle-psx/deps/openbios/openbios.bin committed-bios.bin
+        sh external/scarab-bios/build.sh
+        if cmp -s committed-bios.bin external/beetle-psx/deps/openbios/openbios.bin; then
+          echo "Scarab BIOS matches the committed image" >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "::warning::Scarab BIOS built here differs from the committed image (a different compiler?); the release uses this build"
+        fi
+        echo "Scarab BIOS $(sha256sum external/beetle-psx/deps/openbios/openbios.bin | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Build
       working-directory: external/beetle-psx
@@ -89,8 +107,8 @@ jobs:
           esac
         done
         x86_64-w64-mingw32-objdump -p core/scarab-core.dll | grep -q "retro_run" || { echo "::error::no libretro entry points"; exit 1; }
-        # The built-in OpenBIOS only: no BIOS file is ever looked for.
-        grep -a -q "Using the built-in OpenBIOS" core/scarab-core.dll
+        # The built-in Scarab BIOS only: no BIOS file is ever looked for.
+        grep -a -q "Using the built-in Scarab BIOS" core/scarab-core.dll
 
     - uses: actions/upload-artifact@v4
       with:
@@ -173,7 +191,11 @@ jobs:
         Copy-Item "C:\vcpkg\installed\x64-windows\share\sdl2\copyright" "$licenses\sdl2-LICENSE.txt"
         Copy-Item external\beetle-psx\COPYING "$licenses\beetle-psx-COPYING.txt"
         Copy-Item external\beetle-psx\rhi\COPYING.parallel-psx "$licenses\parallel-psx-COPYING.txt"
-        Copy-Item external\beetle-psx\deps\openbios\LICENSE.txt "$licenses\openbios-LICENSE.txt"
+        Copy-Item external\scarab-bios\LICENSE "$licenses\scarab-bios-LICENSE.txt"
+        Copy-Item external\scarab-bios\SCARAB.md "$licenses\scarab-bios-README.md"
+        Copy-Item external\scarab-bios\third_party\EASTL\LICENSE "$licenses\EASTL-LICENSE.txt"
+        Copy-Item external\scarab-bios\third_party\EASTL\3RDPARTYLICENSES.TXT "$licenses\EASTL-3RDPARTYLICENSES.txt"
+        Copy-Item external\scarab-bios\third_party\EABase\LICENSE "$licenses\EABase-LICENSE.txt"
         Copy-Item external\beetle-psx\deps\lightrec\COPYING "$licenses\lightrec-COPYING.txt"
         Copy-Item external\beetle-psx\deps\lightning\COPYING.LESSER "$licenses\lightning-COPYING.LESSER.txt"
         Copy-Item gcdb\LICENSE "$licenses\SDL_GameControllerDB-LICENSE.txt"
@@ -242,7 +264,7 @@ jobs:
         $process = Start-Process -FilePath .\test\scarab.exe -ArgumentList @('--headless', '--frames', '240', '--dump', 'frames', '--dump-every', '60', '--input', '150:X:60', '--config-dir', 'rcfg', 'tests\hello\hello.exe') -WindowStyle Hidden -Wait -PassThru
         Get-Content rcfg\scarab.log | Select-Object -First 40
         if ($process.ExitCode -ne 0) { throw "the test program run exited with $($process.ExitCode)" }
-        if (-not (Select-String -Path rcfg\scarab.log -Pattern "Using the built-in OpenBIOS" -Quiet)) { throw "the built-in OpenBIOS was not used" }
+        if (-not (Select-String -Path rcfg\scarab.log -Pattern "Using the built-in Scarab BIOS" -Quiet)) { throw "the built-in Scarab BIOS was not used" }
         if (-not (Select-String -Path rcfg\scarab.log -Pattern "hardware rendering \(OpenGL\)" -Quiet)) { throw "hardware rendering did not start" }
         Add-Type -AssemblyName System.Drawing
         function Pixel($file) { $b = [System.Drawing.Bitmap]::FromFile((Resolve-Path $file)); $p = $b.GetPixel(5, 5); $b.Dispose(); return $p }
@@ -302,7 +324,7 @@ jobs:
           echo "- **Launchers:** \`manifest.json\` lists the files with hashes; \`SHA256SUMS\` covers everything"
           echo
           echo "Scarab is built on [Beetle PSX HW](https://github.com/libretro/beetle-psx-libretro) (GPL-2.0)"
-          echo "and runs games on its built-in [OpenBIOS](https://github.com/grumpycoders/pcsx-redux) (MIT): no console BIOS is used."
+          echo "and runs games on Scarab BIOS, its version of [OpenBIOS](https://github.com/pcsx-redux/nugget) (MIT, by the PCSX-Redux authors): no console BIOS is used."
           echo
           echo "### Changes"
           if [ -n "$prev" ]; then

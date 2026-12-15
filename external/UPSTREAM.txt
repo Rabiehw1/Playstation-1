@@ -6,11 +6,20 @@ beetle-psx/
   GPL-2.0 (COPYING). Includes the parallel-psx renderer (rhi/COPYING.parallel-psx),
   Lightrec and GNU Lightning (deps/, LGPL) and OpenBIOS (deps/openbios, MIT).
   Removed: .github/, .gitlab-ci.yml, appveyor.yml, AGENTS.md (upstream CI and notes).
-  Changed for Scarab, all behind SCARAB / SCARAB_OPENBIOS_ONLY:
-    - libretro.c, firmware_is_present(): never looks for a console BIOS file, so the
-      core always decodes its built-in OpenBIOS.
+  Changed for Scarab:
+    - libretro.c, firmware_is_present() (behind SCARAB_OPENBIOS_ONLY): never looks for
+      a console BIOS file, so the core always decodes its built-in BIOS.
+    - libretro.c, find_bios_shell_call(): also recognises Scarab BIOS by its banner;
+      log messages name the built-in BIOS as Scarab BIOS.
+    - deps/openbios: the image is Scarab BIOS, built from scarab-bios/ (below).
     - Makefile: SCARAB=1 defines SCARAB_OPENBIOS_ONLY and, on Windows, links with
       -static so the DLL needs no MinGW runtime DLLs.
+
+scarab-bios/
+  Scarab BIOS: OpenBIOS, https://github.com/pcsx-redux/nugget (openbios/), at commit
+  8a116567ad5202c53161266eaa2b9cc80460c689, with Scarab's changes. MIT (LICENSE),
+  copyright PCSX-Redux authors; Scarab's changes copyright Scarab contributors, MIT.
+  Builds with EASTL and EABase (BSD 3-Clause). Details in scarab-bios/SCARAB.md.
 
 imgui/
   Dear ImGui 1.91.5, https://github.com/ocornut/imgui, MIT (LICENSE.txt).

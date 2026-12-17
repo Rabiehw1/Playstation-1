@@ -32,6 +32,8 @@ benchmarks and documentation), and the shared build files. nugget's own README i
 - `openbios/main/main.c`: the kernel's start-up banner reads
   "PS-X Realtime Kernel Scarab BIOS" and credits OpenBIOS and Scarab.
 - `openbios/kernel/misc.c`: GetSystemInfo(2) names the kernel "Scarab BIOS".
+- `openbios/kernel/alloc.c` implements word-aligned user allocations with the
+  size and free flag immediately before each returned pointer.
 
 The eight-byte "OpenBIOS" mark near the start of the ROM (`openbios/boot/psx.s`) is
 left as it is: tools use it to recognise this family of BIOSes.

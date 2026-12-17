@@ -8,7 +8,7 @@
  * to side-load an EXE; those addresses mean nothing in OpenBIOS, so a patch
  * written there breaks it.
  *
- * usage: openbios_boot_test <core> <cd|cd-bad-dir|exe> <skip|noskip>
+ * usage: openbios_boot_test <core> <cd|cd-bad-dir|exe|heap> <skip|noskip>
  * Runs in the current directory: it writes the disc or EXE there. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -155,6 +155,67 @@ static const uint32_t probe_code[] = {
    0x00000000u
 };
 
+/* Call the BIOS at 0xA0 with the function number in t1. Report results in
+ * RAM after the boot marker. The test heap is word-aligned but not 8-byte
+ * aligned, so pointer checks catch either padding or an extra header word. */
+#define BIOS_A0(fn) 0x240800A0u, 0x0100F809u, (0x24090000u | (fn))
+static const uint32_t heap_probe[] = {
+   0x3C108010u,   /* lui   s0,0x8010 (result buffer) */
+   0x36110104u,   /* ori   s1,s0,0x0104 (heap base) */
+   0x02202021u,   /* move  a0,s1 */
+   0x24050024u,   /* li    a1,36 */
+   BIOS_A0(0x39),
+   0x24040005u,   /* li    a0,5 */
+   BIOS_A0(0x33),
+   0x00409021u,   /* move  s2,v0 */
+   0xAE020008u,   /* sw    v0,8(s0) */
+   0x8E2A0000u,   /* lw    t2,0(s1) (first block's size) */
+   0,
+   0xAE0A000Cu,   /* sw    t2,12(s0) */
+   0x24040003u,   /* li    a0,3 */
+   BIOS_A0(0x33),
+   0x00409821u,   /* move  s3,v0 */
+   0xAE020010u,   /* sw    v0,16(s0) */
+   0x240A0042u,   /* li    t2,0x42 */
+   0xAC4A0000u,   /* sw    t2,0(v0) (realloc data) */
+   0x02402021u,   /* move  a0,s2 */
+   BIOS_A0(0x34),
+   0x8E2A0000u,   /* lw    t2,0(s1) (same size, now marked free) */
+   0,
+   0xAE0A0014u,   /* sw    t2,20(s0) */
+   0x02602021u,   /* move  a0,s3 */
+   0x24050006u,   /* li    a1,6 */
+   BIOS_A0(0x38),
+   0xAE020018u,   /* sw    v0,24(s0) */
+   0x8C4A0000u,   /* lw    t2,0(v0) (data survived) */
+   0x00402021u,   /* move  a0,v0 */
+   0xAE0A001Cu,   /* sw    t2,28(s0) */
+   BIOS_A0(0x34),
+   0x24040020u,   /* li    a0,32 (entire coalesced heap after header) */
+   BIOS_A0(0x33),
+   0xAE020020u,   /* sw    v0,32(s0) */
+   0x24040001u,   /* li    a0,1 */
+   BIOS_A0(0x33),
+   0xAE020024u,   /* sw    v0,36(s0) (allocation failed) */
+   0x02202021u,   /* move  a0,s1 */
+   0x24050024u,   /* li    a1,36 */
+   BIOS_A0(0x39),
+   0x24040002u,   /* li    a0,2 */
+   0x24050003u,   /* li    a1,3 */
+   BIOS_A0(0x37),
+   0xAE020028u,   /* sw    v0,40(s0) */
+   0x8C4A0000u,   /* lw    t2,0(v0) (calloc cleared the old data) */
+   0,
+   0xAE0A002Cu    /* sw    t2,44(s0) */
+};
+#undef BIOS_A0
+
+static const uint32_t heap_expected[] = {
+   0x80100108u, 8, 0x80100114u, 9,
+   0x80100108u, 0x42, 0x80100108u, 0,
+   0x80100108u, 0
+};
+
 static uint8_t exe_image[0x1000];
 
 static void put32(uint8_t *p, uint32_t v)
@@ -165,17 +226,20 @@ static void put32(uint8_t *p, uint32_t v)
    p[3] = (uint8_t)(v >> 24);
 }
 
-static void build_exe(void)
+static void build_exe(bool heap)
 {
-   unsigned i;
+   unsigned i, offset = 0x800;
    memset(exe_image, 0, sizeof(exe_image));
    memcpy(exe_image, "PS-X EXE", 8);
    put32(exe_image + 0x10, 0x80010000u);
    put32(exe_image + 0x18, 0x80010000u);
    put32(exe_image + 0x1C, 0x800u);
    put32(exe_image + 0x30, 0x801FFFF0u);
+   if (heap)
+      for (i = 0; i < sizeof(heap_probe) / sizeof(heap_probe[0]); i++, offset += 4)
+         put32(exe_image + offset, heap_probe[i]);
    for (i = 0; i < sizeof(probe_code) / sizeof(probe_code[0]); i++)
-      put32(exe_image + 0x800 + i * 4, probe_code[i]);
+      put32(exe_image + offset + i * 4, probe_code[i]);
 }
 
 static int write_exe(const char *path)
@@ -384,17 +448,18 @@ int main(int argc, char **argv)
    const char *content;
    uint32_t count_at_check = 0;
    int n, seen = -1, cd;
-   bool bad_dir;
+   bool bad_dir, heap;
 
    if (argc < 4)
    {
-      fprintf(stderr, "usage: %s <core> <cd|cd-bad-dir|exe> <skip|noskip>\n", argv[0]);
+      fprintf(stderr, "usage: %s <core> <cd|cd-bad-dir|exe|heap> <skip|noskip>\n", argv[0]);
       return 2;
    }
    bad_dir = !strcmp(argv[2], "cd-bad-dir");
    cd = bad_dir || !strcmp(argv[2], "cd");
    skip = !strcmp(argv[3], "skip");
-   build_exe();
+   heap = !strcmp(argv[2], "heap");
+   build_exe(heap);
    if (cd ? !write_disc("probe", bad_dir) : !write_exe("probe.exe"))
    {
       fprintf(stderr, "cannot write the content\n");
@@ -455,6 +520,20 @@ int main(int argc, char **argv)
       printf("FAIL openbios %s %s: probe %s\n", argv[2], argv[3],
             seen < 0 ? "never ran" : "stopped");
       return 1;
+   }
+   if (heap)
+   {
+      unsigned i;
+      for (i = 0; i < sizeof(heap_expected) / sizeof(heap_expected[0]); i++)
+      {
+         uint32_t actual = rd32(ram + PROBE_AT + 8 + 4 * i);
+         if (actual != heap_expected[i])
+         {
+            printf("FAIL openbios heap result %u: got %08lx expected %08lx\n",
+                  i, (unsigned long)actual, (unsigned long)heap_expected[i]);
+            return 1;
+         }
+      }
    }
    printf("ok   openbios %s %s: probe running from frame %d\n",
          argv[2], argv[3], seen);

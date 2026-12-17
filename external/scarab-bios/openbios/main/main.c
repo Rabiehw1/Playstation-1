@@ -40,6 +40,7 @@ SOFTWARE.
 #include "monitor/transport.h"
 #include "openbios/cdrom/cdrom.h"
 #include "openbios/fileio/fileio.h"
+#include "openbios/gpu/gpu.h"
 #include "openbios/kernel/events.h"
 #include "openbios/kernel/globals.h"
 #include "openbios/kernel/handlers.h"
@@ -414,6 +415,8 @@ static void boot(char *systemCnfPath, char *binaryPath) {
     startShell(7);
 
 #ifndef OPENBIOS_BOOT_MODE_NO_CDROM
+    // Stop shell GPU DMA and clear queued commands before the disc boot.
+    GPU_abort();
     POST = 8;
     IMASK = 0;
     IREG = 0;

@@ -32,6 +32,7 @@ ENTRY(_reset)
 MEMORY {
     kseg0i(rwx): ORIGIN = 0x00000000, LENGTH = 0x500
     kseg0 (rwx): ORIGIN = 0x00000500, LENGTH = 0xdf80 - 0x500
+    kernel_heap (rw): ORIGIN = 0xa000e000, LENGTH = 8K
     ram (rwx)  : ORIGIN = 0x80010000, LENGTH = 2M - 0x10000
     rom (rx)   : ORIGIN = 0xbfc00000, LENGTH = 400K
     consts (rx): ORIGIN = 0xbfc66000, LENGTH = 104K
@@ -165,6 +166,11 @@ SECTIONS {
         . = ALIGN(32);
         __data_end = .;
     } > kseg0 AT > rom
+
+    /* Retail BIOS puts kernel allocations in the final 8 KiB of low RAM. */
+    .kernel_heap (NOLOAD) : {
+        *(.bss.kernel_heap)
+    } > kernel_heap
 
     .sbss (NOLOAD) : {
         . = ALIGN(32);

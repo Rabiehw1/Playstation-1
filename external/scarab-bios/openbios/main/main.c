@@ -259,7 +259,11 @@ static void loadSystemCnf(const char *systemCnf, struct Configuration *configura
 #endif
 
 #define HEAP_SIZE 0x2000
+#if !defined(OPENBIOS_BOARD_SYS573) && !defined(OPENBIOS_BOARD_ZN1) && !defined(OPENBIOS_BOARD_ZN2)
+static uint8_t s_heap[HEAP_SIZE] __attribute__((section(".bss.kernel_heap"), aligned(8)));
+#else
 static uint8_t s_heap[HEAP_SIZE];
+#endif
 
 static void kernelSetup() {
     psxprintf("KERNEL SETUP!\n");

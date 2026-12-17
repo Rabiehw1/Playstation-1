@@ -206,7 +206,12 @@ static const uint32_t heap_probe[] = {
    0xAE020028u,   /* sw    v0,40(s0) */
    0x8C4A0000u,   /* lw    t2,0(v0) (calloc cleared the old data) */
    0,
-   0xAE0A002Cu    /* sw    t2,44(s0) */
+   0xAE0A002Cu,   /* sw    t2,44(s0) */
+   0x24040010u,   /* li    a0,16 */
+   0x240800B0u,   /* li    t0,0xb0 */
+   0x0100F809u,   /* jalr  t0 */
+   0x24090000u,   /* li    t1,0 (allocate kernel memory) */
+   0xAE020030u    /* sw    v0,48(s0) */
 };
 #undef BIOS_A0
 
@@ -578,6 +583,12 @@ int main(int argc, char **argv)
    if (heap)
    {
       unsigned i;
+      uint32_t kernel_ptr = rd32(ram + PROBE_AT + 48);
+      if (kernel_ptr < 0xA000E000u || kernel_ptr > 0xA000FFF0u)
+      {
+         printf("FAIL openbios kernel heap: allocation at %08lx\n", (unsigned long)kernel_ptr);
+         return 1;
+      }
       for (i = 0; i < sizeof(heap_expected) / sizeof(heap_expected[0]); i++)
       {
          uint32_t actual = rd32(ram + PROBE_AT + 8 + 4 * i);

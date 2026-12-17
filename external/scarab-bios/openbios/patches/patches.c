@@ -31,6 +31,7 @@ SOFTWARE.
 #include "common/hardware/pcsxhw.h"
 #include "common/syscalls/syscalls.h"
 #include "openbios/patches/hash.h"
+#include "openbios/sio0/pad.h"
 
 int g_patch_permissive = 0;
 
@@ -164,6 +165,42 @@ static const struct patch C0patches[] = {
 
 // end of auto generated code
 
+// Some discs restore the retail exception entry or disable PAD port switching
+// by writing directly into retail BIOS routines. Match those particular
+// installers and map their effects to the corresponding OpenBIOS behavior.
+static int translate_legacy_patch(uint32_t* ra, enum patch_table table, uint32_t hash) {
+    if (table == PATCH_TABLE_C0 && hash == 0xa3474ba7 &&
+        ra[2] == 0x8c420018 && ra[5] == 0x8d430000 &&
+        ra[8] == 0x1549fffc && ra[9] == 0xac43fffc) {
+        // The source restores the normal register-save prologue. OpenBIOS
+        // already saves these registers in its own exception entry.
+        uintptr_t source = ((ra[0] & 0xffffu) << 16) + (int16_t)ra[3];
+        uintptr_t end = ((ra[1] & 0xffffu) << 16) + (int16_t)ra[4];
+        if ((source & 3) || source < 0x80010000u || source > 0x801fffc8u || end != source + 56)
+            return 0;
+        const uint32_t* entry = (const uint32_t*)source;
+        if (entry[0] || entry[1] || entry[2] != 0x241a0100 || entry[3] != 0x8f5a0008 ||
+            entry[4] || entry[5] != 0x8f5a0000 || entry[6] || entry[7] != 0x235a0008 ||
+            entry[8] != 0xaf410004 || entry[9] != 0xaf420008 || entry[10] != 0xaf43000c ||
+            entry[11] != 0xaf5f007c || entry[12] != 0x40026800 || entry[13])
+            return 0;
+        ra[2] = 0x10000007;  // Continue at the caller's cache flush after the copy.
+    } else if (table == PATCH_TABLE_B0 && hash == 0x955083a7 &&
+               ra[0] == 0x8c42016c && ra[1] == 0x2409000b &&
+               ra[2] == 0x2529ffff && ra[3] == 0xac400594 &&
+               ra[4] == 0x1520fffd && ra[5] == 0x24420004) {
+        patch_disable_slotChangeOnAbort();
+        ra[2] = 0x10000003;  // Continue after the PAD patch's clearing loop.
+    } else {
+        return 0;
+    }
+    ra[0] = 0;
+    ra[1] = 0;
+    ra[3] = 0;
+    syscall_flushCache();
+    return 1;
+}
+
 void patch_hook(uint32_t* ra, enum patch_table table) {
     // already patched, bail out
     if ((ra[0] == 0) && (ra[1] == 0) && (ra[3] == 0)) return;
@@ -189,6 +226,7 @@ void patch_hook(uint32_t* ra, enum patch_table table) {
     }
 
     uint32_t h = patch_hash(ra, hash_mask, generic_hash_len);
+    if (translate_legacy_patch(ra, table, h)) return;
 
     while (size--) {
         if (patches->hash == h) {

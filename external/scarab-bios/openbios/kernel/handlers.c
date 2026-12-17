@@ -229,7 +229,7 @@ void *B0table[0x60] = {
     psxread, psxwrite, psxclose, psxioctl, // 34
     psxexit, isFileConsole, psxgetc, psxputc, // 38
     psxgetchar, psxputchar, psxgets, psxputs, // 3c
-    unimplementedThunk, format, firstFile, nextFile, // 40
+    psxchdir, format, firstFile, nextFile, // 40
     psxrename, psxerase, unimplementedThunk, addDevice, // 44
     removeDevice, printInstalledDevices, initCard, startCard, // 48
     stopCard, cardInfoInternal, mcWriteSector, mcReadSector, // 4c

@@ -8,7 +8,7 @@
  * to side-load an EXE; those addresses mean nothing in OpenBIOS, so a patch
  * written there breaks it.
  *
- * usage: openbios_boot_test <core> <cd|cd-bad-dir|exe|heap> <skip|noskip>
+ * usage: openbios_boot_test <core> <cd|cd-bad-dir|cd-dir|exe|heap> <skip|noskip>
  * Runs in the current directory: it writes the disc or EXE there. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -210,6 +210,35 @@ static const uint32_t heap_probe[] = {
 };
 #undef BIOS_A0
 
+/* Change to an ISO9660 subdirectory with B0:40, then open a file using
+ * only its device and basename. The same basename fails from the root. */
+#define BIOS_B0(fn) 0x240800B0u, 0x0100F809u, (0x24090000u | (fn))
+static const uint32_t cd_dir_probe[] = {
+   0x3C108010u,  /* lui  s0,0x8010 (results) */
+   0x3C118001u,  /* lui  s1,0x8001 (strings) */
+   0x24040002u,  /* li   a0,2 */
+   0x0000000Cu,  /* syscall (leave critical section) */
+   0x36240200u,  /* ori  a0,s1,0x0200 ("cdrom:\\SUB") */
+   BIOS_B0(0x40),
+   0xAE020008u,  /* sw   v0,8(s0) */
+   0x36240220u,  /* ori  a0,s1,0x0220 ("cdrom:CHECK.BIN") */
+   0x24050001u,  /* li   a1,1 (read mode) */
+   0x240800A0u,  /* li   t0,0xa0 */
+   0x0100F809u,  /* jalr t0 */
+   0x24090000u,  /* li   t1,0 (open) */
+   0xAE02000Cu,  /* sw   v0,12(s0) */
+   0x36240240u,  /* ori  a0,s1,0x0240 ("cdrom:\\") */
+   BIOS_B0(0x40),
+   0xAE020010u,  /* sw   v0,16(s0) */
+   0x36240220u,  /* ori  a0,s1,0x0220 */
+   0x24050001u,  /* li   a1,1 */
+   0x240800A0u,  /* li   t0,0xa0 */
+   0x0100F809u,  /* jalr t0 */
+   0x24090000u,  /* li   t1,0 (open) */
+   0xAE020014u   /* sw   v0,20(s0) */
+};
+#undef BIOS_B0
+
 static const uint32_t heap_expected[] = {
    0x80100108u, 8, 0x80100114u, 9,
    0x80100108u, 0x42, 0x80100108u, 0,
@@ -226,7 +255,7 @@ static void put32(uint8_t *p, uint32_t v)
    p[3] = (uint8_t)(v >> 24);
 }
 
-static void build_exe(bool heap)
+static void build_exe(bool heap, bool cd_dir)
 {
    unsigned i, offset = 0x800;
    memset(exe_image, 0, sizeof(exe_image));
@@ -238,6 +267,14 @@ static void build_exe(bool heap)
    if (heap)
       for (i = 0; i < sizeof(heap_probe) / sizeof(heap_probe[0]); i++, offset += 4)
          put32(exe_image + offset, heap_probe[i]);
+   if (cd_dir)
+   {
+      for (i = 0; i < sizeof(cd_dir_probe) / sizeof(cd_dir_probe[0]); i++, offset += 4)
+         put32(exe_image + offset, cd_dir_probe[i]);
+      memcpy(exe_image + 0xA00, "cdrom:\\SUB", sizeof("cdrom:\\SUB"));
+      memcpy(exe_image + 0xA20, "cdrom:CHECK.BIN", sizeof("cdrom:CHECK.BIN"));
+      memcpy(exe_image + 0xA40, "cdrom:\\", sizeof("cdrom:\\"));
+   }
    for (i = 0; i < sizeof(probe_code) / sizeof(probe_code[0]); i++)
       put32(exe_image + offset + i * 4, probe_code[i]);
 }
@@ -253,7 +290,7 @@ static int write_exe(const char *path)
 
 /* A disc whose SYSTEM.CNF boots the probe; its name is a serial, as the
  * core takes a disc for a PlayStation one by its BOOT line */
-static int write_disc(const char *base, bool bad_dir)
+static int write_disc(const char *base, bool bad_dir, bool cd_dir)
 {
    static uint8_t s[2048];
    static const char cnf[] =
@@ -294,7 +331,7 @@ static int write_disc(const char *base, bool bad_dir)
    s[120] = s[123] = 1;                    /* volume set size */
    s[124] = s[127] = 1;                    /* volume sequence number */
    s[129] = s[130] = 8;                    /* logical block size 2048 */
-   s[132] = s[139] = 10;                   /* path table size */
+   s[132] = s[139] = cd_dir ? 22 : 10;                   /* path table size */
    s[140] = 22;                            /* L path table at 22 */
    dir_record(s + 156, "\0", 1, 18, root_size, 1);
    put_sector(f, 16, s);
@@ -314,6 +351,7 @@ static int write_disc(const char *base, bool bad_dir)
       dir_record(s + 68, "SLUS_999.99;1", 13, 20, sizeof(exe_image), 0);
       dir_record(s + 114, "SYSTEM.CNF;1", 12, 19, (unsigned)strlen(cnf), 0);
    }
+   if (cd_dir) dir_record(s + 160, "SUB", 3, 23, 2048, 1);
    put_sector(f, 18, s);
    memset(s, 0, sizeof(s));
    if (bad_dir)
@@ -334,13 +372,28 @@ static int write_disc(const char *base, bool bad_dir)
    }
    put_sector(f, 20, exe_image);
    put_sector(f, 21, exe_image + 2048);
-   /* the path table, which OpenBIOS finds files by: the root alone */
+   /* The path table for the root and the optional test subdirectory. */
    memset(s, 0, sizeof(s));
    s[0] = 1;
    s[2] = 18;
    s[6] = 1;
+   if (cd_dir)
+   {
+      s[10] = 3;
+      s[12] = 23;
+      s[16] = 1;
+      memcpy(s + 18, "SUB", 3);
+   }
    put_sector(f, 22, s);
-   for (i = 23; i < 200; i++)
+   if (cd_dir)
+   {
+      memset(s, 0, sizeof(s));
+      dir_record(s, "\0", 1, 23, 2048, 1);
+      dir_record(s + 34, "\1", 1, 18, 2048, 1);
+      dir_record(s + 68, "CHECK.BIN;1", 11, 24, 2048, 0);
+      put_sector(f, 23, s);
+   }
+   for (i = cd_dir ? 24 : 23; i < 200; i++)
       put_sector(f, i, NULL);
    return fclose(f) == 0;
 }
@@ -448,19 +501,20 @@ int main(int argc, char **argv)
    const char *content;
    uint32_t count_at_check = 0;
    int n, seen = -1, cd;
-   bool bad_dir, heap;
+   bool bad_dir, heap, cd_dir;
 
    if (argc < 4)
    {
-      fprintf(stderr, "usage: %s <core> <cd|cd-bad-dir|exe|heap> <skip|noskip>\n", argv[0]);
+      fprintf(stderr, "usage: %s <core> <cd|cd-bad-dir|cd-dir|exe|heap> <skip|noskip>\n", argv[0]);
       return 2;
    }
    bad_dir = !strcmp(argv[2], "cd-bad-dir");
-   cd = bad_dir || !strcmp(argv[2], "cd");
+   cd_dir = !strcmp(argv[2], "cd-dir");
+   cd = bad_dir || cd_dir || !strcmp(argv[2], "cd");
    skip = !strcmp(argv[3], "skip");
    heap = !strcmp(argv[2], "heap");
-   build_exe(heap);
-   if (cd ? !write_disc("probe", bad_dir) : !write_exe("probe.exe"))
+   build_exe(heap, cd_dir);
+   if (cd ? !write_disc("probe", bad_dir, cd_dir) : !write_exe("probe.exe"))
    {
       fprintf(stderr, "cannot write the content\n");
       return 2;
@@ -534,6 +588,14 @@ int main(int argc, char **argv)
             return 1;
          }
       }
+   }
+   if (cd_dir && (rd32(ram + PROBE_AT + 8) != 1 ||
+         rd32(ram + PROBE_AT + 12) >= 16 ||
+         rd32(ram + PROBE_AT + 16) != 1 ||
+         rd32(ram + PROBE_AT + 20) != 0xFFFFFFFFu))
+   {
+      printf("FAIL openbios cd-dir: relative lookup did not follow the working directory\n");
+      return 1;
    }
    printf("ok   openbios %s %s: probe running from frame %d\n",
          argv[2], argv[3], seen);

@@ -4,10 +4,11 @@
 # side-loaded EXE with Skip BIOS off and on (openbios_boot_test.c), and
 # Skip BIOS reaches the disc's program sooner than the full boot does.
 #
-# usage: tools/openbios/run.sh [core] [--heap]
+# usage: tools/openbios/run.sh [core] [--heap|--cd-dir]
 #   core defaults to the core in the tree root (MSYS2: the .dll)
 #   --heap tests the user allocation ABI against a core built with the current
 #   BIOS sources. Older checked-in bootstrap images lack this ABI.
+#   --cd-dir tests changing and using the working directory on CD-ROM.
 set -e
 cd "$(dirname "$0")/../.."
 CC="${CC:-cc}"
@@ -59,6 +60,9 @@ done
 (cd "$WORK" && $RUN "$HOST" "$CORE" cd-bad-dir noskip) || fail=1
 if [ "${2:-}" = --heap ]; then
    (cd "$WORK" && $RUN "$HOST" "$CORE" heap noskip) || fail=1
+fi
+if [ "${2:-}" = --cd-dir ]; then
+   (cd "$WORK" && $RUN "$HOST" "$CORE" cd-dir noskip) || fail=1
 fi
 full="$(sed -n 's/.*from frame \([0-9]*\).*/\1/p' "$WORK/cd.noskip.log")"
 fast="$(sed -n 's/.*from frame \([0-9]*\).*/\1/p' "$WORK/cd.skip.log")"

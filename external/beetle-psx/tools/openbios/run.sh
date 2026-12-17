@@ -54,6 +54,7 @@ for content in cd exe; do
       cat "$WORK/$content.$skip.log"
    done
 done
+(cd "$WORK" && $RUN "$HOST" "$CORE" cd-bad-dir noskip) || fail=1
 full="$(sed -n 's/.*from frame \([0-9]*\).*/\1/p' "$WORK/cd.noskip.log")"
 fast="$(sed -n 's/.*from frame \([0-9]*\).*/\1/p' "$WORK/cd.skip.log")"
 if [ -n "$full" ] && [ -n "$fast" ]; then

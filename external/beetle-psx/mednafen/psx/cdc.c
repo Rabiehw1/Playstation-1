@@ -1207,6 +1207,24 @@ void PS_CDC_EnbufferizeCDDASector(PS_CDC *cdc, const uint8_t *buf)
    ab->ReadPos = 0;
 }
 
+static void PS_CDC_RetryLogicalSeek(PS_CDC *cdc)
+{
+   if (cdc->SeekRetryCounter)
+   {
+      cdc->SeekRetryCounter--;
+      return;
+   }
+
+   cdc->HoldLogicalPos = false;
+   cdc->DriveStatus = DS_STANDBY;
+   cdc->SeekFinished = -1;
+
+   /* SeekL has a completion handler, but ReadN and ReadS do not. A failed
+    * read seek must report INT5 itself so the caller can recover. */
+   if (cdc->StatusAfterSeek == DS_READING)
+      PS_CDC_SetAIP2(cdc, CDCIRQ_DISC_ERROR, PS_CDC_MakeStatus(cdc, false) | 0x04, 0x04);
+}
+
 void PS_CDC_HandlePlayRead(PS_CDC *cdc)
 {
    /* Target slot for the new sector: SectorPipe_Pos is the write
@@ -1274,14 +1292,7 @@ void PS_CDC_HandlePlayRead(PS_CDC *cdc)
                }
                else
                {
-                  if(!cdc->SeekRetryCounter)
-                  {
-                     cdc->HoldLogicalPos = false;
-                     cdc->DriveStatus = DS_STANDBY;
-                     cdc->SeekFinished = -1;
-                  }
-                  else
-                     cdc->SeekRetryCounter--;
+                  PS_CDC_RetryLogicalSeek(cdc);
                }
             }
          }
@@ -1338,14 +1349,7 @@ void PS_CDC_HandlePlayRead(PS_CDC *cdc)
             }
             else
             {
-               if(!cdc->SeekRetryCounter)
-               {
-                  cdc->HoldLogicalPos = false;
-                  cdc->DriveStatus = DS_STANDBY;
-                  cdc->SeekFinished = -1;
-               }
-               else
-                  cdc->SeekRetryCounter--;
+               PS_CDC_RetryLogicalSeek(cdc);
             }
          }
 

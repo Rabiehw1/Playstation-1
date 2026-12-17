@@ -8,7 +8,7 @@
  * to side-load an EXE; those addresses mean nothing in OpenBIOS, so a patch
  * written there breaks it.
  *
- * usage: openbios_boot_test <core> <cd|exe> <skip|noskip>
+ * usage: openbios_boot_test <core> <cd|cd-bad-dir|exe> <skip|noskip>
  * Runs in the current directory: it writes the disc or EXE there. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -189,11 +189,12 @@ static int write_exe(const char *path)
 
 /* A disc whose SYSTEM.CNF boots the probe; its name is a serial, as the
  * core takes a disc for a PlayStation one by its BOOT line */
-static int write_disc(const char *base)
+static int write_disc(const char *base, bool bad_dir)
 {
    static uint8_t s[2048];
    static const char cnf[] =
       "BOOT = cdrom:\\SLUS_999.99;1\r\nTCB = 4\r\nEVENT = 10\r\nSTACK = 801FFF00\r\n";
+   unsigned root_size = bad_dir ? 4096 : 2048;
    char path[64];
    FILE *f;
    unsigned i;
@@ -209,7 +210,18 @@ static int write_disc(const char *base)
    if (!(f = fopen(path, "wb")))
       return 0;
    for (i = 0; i < 16; i++)
-      put_sector(f, i, NULL);
+   {
+      /* The synthetic fallback disc has no SYSTEM.CNF. Sector 4 identifies
+       * it as test game media so the core exposes data reads to the BIOS. */
+      if (bad_dir && i == 4)
+      {
+         memset(s, 0, sizeof(s));
+         memcpy(s, "Licensed by test fixture, America", sizeof("Licensed by test fixture, America"));
+         put_sector(f, i, s);
+      }
+      else
+         put_sector(f, i, NULL);
+   }
    memset(s, 0, sizeof(s));
    s[0] = 1;
    memcpy(s + 1, "CD001", 5);
@@ -220,7 +232,7 @@ static int write_disc(const char *base)
    s[129] = s[130] = 8;                    /* logical block size 2048 */
    s[132] = s[139] = 10;                   /* path table size */
    s[140] = 22;                            /* L path table at 22 */
-   dir_record(s + 156, "\0", 1, 18, 2048, 1);
+   dir_record(s + 156, "\0", 1, 18, root_size, 1);
    put_sector(f, 16, s);
    memset(s, 0, sizeof(s));
    s[0] = 0xFF;
@@ -229,14 +241,33 @@ static int write_disc(const char *base)
    put_sector(f, 17, s);
    /* the root: itself, its parent, the probe at 20, SYSTEM.CNF at 19 */
    memset(s, 0, sizeof(s));
-   dir_record(s, "\0", 1, 18, 2048, 1);
-   dir_record(s + 34, "\1", 1, 18, 2048, 1);
-   dir_record(s + 68, "SLUS_999.99;1", 13, 20, sizeof(exe_image), 0);
-   dir_record(s + 114, "SYSTEM.CNF;1", 12, 19, (unsigned)strlen(cnf), 0);
+   dir_record(s, "\0", 1, 18, root_size, 1);
+   dir_record(s + 34, "\1", 1, 18, root_size, 1);
+   if (bad_dir)
+      dir_record(s + 68, "PSX.EXE;1", 9, 20, sizeof(exe_image), 0);
+   else
+   {
+      dir_record(s + 68, "SLUS_999.99;1", 13, 20, sizeof(exe_image), 0);
+      dir_record(s + 114, "SYSTEM.CNF;1", 12, 19, (unsigned)strlen(cnf), 0);
+   }
    put_sector(f, 18, s);
    memset(s, 0, sizeof(s));
-   memcpy(s, cnf, strlen(cnf));
-   put_sector(f, 19, s);
+   if (bad_dir)
+   {
+      /* The shell must recover when looking for SYSTEM.CNF reaches a
+       * directory sector without a usable header. PSX.EXE is in sector 18. */
+      static const uint8_t missing_sector[SECTOR] = {0};
+      if (fwrite(missing_sector, 1, sizeof(missing_sector), f) != sizeof(missing_sector))
+      {
+         fclose(f);
+         return 0;
+      }
+   }
+   else
+   {
+      memcpy(s, cnf, strlen(cnf));
+      put_sector(f, 19, s);
+   }
    put_sector(f, 20, exe_image);
    put_sector(f, 21, exe_image + 2048);
    /* the path table, which OpenBIOS finds files by: the root alone */
@@ -353,16 +384,18 @@ int main(int argc, char **argv)
    const char *content;
    uint32_t count_at_check = 0;
    int n, seen = -1, cd;
+   bool bad_dir;
 
    if (argc < 4)
    {
-      fprintf(stderr, "usage: %s <core> <cd|exe> <skip|noskip>\n", argv[0]);
+      fprintf(stderr, "usage: %s <core> <cd|cd-bad-dir|exe> <skip|noskip>\n", argv[0]);
       return 2;
    }
-   cd   = !strcmp(argv[2], "cd");
+   bad_dir = !strcmp(argv[2], "cd-bad-dir");
+   cd = bad_dir || !strcmp(argv[2], "cd");
    skip = !strcmp(argv[3], "skip");
    build_exe();
-   if (cd ? !write_disc("probe") : !write_exe("probe.exe"))
+   if (cd ? !write_disc("probe", bad_dir) : !write_exe("probe.exe"))
    {
       fprintf(stderr, "cannot write the content\n");
       return 2;

@@ -172,7 +172,7 @@ static const void *romA0table[0xc0] = {
     strchr, strrchr, strchr, strrchr, // 1c
     psxstrpbrk, psxstrspn, psxstrcspn, psxstrtok, // 20
     strstr, toupper, tolower, psxbcopy, // 24
-    psxbzero, psxbcmp, memcpy, memset, // 28
+    psxbzero, psxbcmp, memcpy, psxmemset, // 28
     memmove, psxbcmp, memchr, psxrand, // 2c
     psxsrand, qsort, unimplementedThunk /*atof*/, user_malloc, // 30
     user_free, psxlsearch, psxbsearch, wrapper_calloc, // 34

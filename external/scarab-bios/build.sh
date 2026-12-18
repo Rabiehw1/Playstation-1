@@ -19,10 +19,10 @@ JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cp -R "$HERE/." "$WORK/"
-# The build folder's path is mapped away so the image (whose build id covers the
-# debug information) comes out the same wherever it is built.
+# The linker computes a build ID embedded in ROM. Exclude debug information
+# containing both temporary source paths and host toolchain include paths.
 MAP="-ffile-prefix-map=$WORK=/scarab-bios"
-make -C "$WORK/scarabbios" -j"$JOBS" BOOT_MODE=fast PREFIX="$PREFIX" FORMAT="$FORMAT" \
+LDFLAGS="-Wl,--strip-debug" make -C "$WORK/scarabbios" -j"$JOBS" BOOT_MODE=fast PREFIX="$PREFIX" FORMAT="$FORMAT" \
 	CC="$PREFIX-gcc $MAP" CXX="$PREFIX-g++ $MAP"
 
 # Keep the shell entry point for PS-X EXE loading, but never link the
@@ -37,6 +37,7 @@ if ! grep -a -q "PS-X Realtime Kernel Scarab BIOS" "$BIN"; then
 	echo "build.sh: the image has no Scarab BIOS banner" >&2
 	exit 1
 fi
-cp "$BIN" "$DEPS/openbios.bin"
-sh "$DEPS/convert.sh"
-echo "Scarab BIOS: $(sha256sum "$DEPS/openbios.bin" | cut -d' ' -f1)"
+OUT=${BIOS_OUTPUT:-$DEPS}
+cp "$BIN" "$OUT/openbios.bin"
+sh "$DEPS/convert.sh" "$OUT/openbios.bin.h" "$OUT/openbios.bin"
+echo "Scarab BIOS: $(sha256sum "$OUT/openbios.bin" | cut -d' ' -f1)"

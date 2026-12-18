@@ -61,6 +61,15 @@ sh external/scarab-bios/build.sh
 
 This builds the BIOS with a MIPS cross-compiler (on Ubuntu, `gcc-mipsel-linux-gnu` and
 `g++-mipsel-linux-gnu`) and installs it into the core as
-`external/beetle-psx/deps/openbios/openbios.bin` and `openbios.bin.h`. The build is
-reproducible: the same compiler gives the same image wherever it runs. Scarab's release
-build runs it, so the BIOS in every release is built from this folder.
+`external/beetle-psx/deps/openbios/openbios.bin` and `openbios.bin.h`. Use the Debian versions listed in
+`external/beetle-psx/deps/openbios/README.md` to regenerate release firmware.
+Commit both generated files and the updated README digest together.
+
+Run `sh external/scarab-bios/verify.sh` to build twice in temporary directories,
+decode each compressed header and compare both file pairs with the tracked outputs and check the README digest.
+At 84fab0d the checked-in MSYS2 build differed from Debian. Even relocating
+one Debian toolchain changed the embedded GNU build ID. Stripping debug
+information during linking removes that path dependence while retaining the ID.
+A test-only edit to the firmware name in kernel/misc.c must fail verification
+until the tracked pair is regenerated. To roll back, revert the firmware
+change and generated files together, then rerun verification.

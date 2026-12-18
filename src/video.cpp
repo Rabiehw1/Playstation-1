@@ -2,6 +2,7 @@
 //
 // Copyright (C) 2026 Scarab contributors. GPL-2.0-or-later.
 #include "video.h"
+#include "power-on.h"
 #include "gl.h"
 #include "libretro.h"
 #include "log.h"
@@ -112,6 +113,8 @@ void Video::close()
 {
 	if (context_)
 	{
+		if (intro_fbo_) gl::DeleteFramebuffers(1, &intro_fbo_);
+		if (intro_tex_) gl::DeleteTextures(1, &intro_tex_);
 		if (fbo_)
 			gl::DeleteFramebuffers(1, &fbo_);
 		if (fbo_tex_)
@@ -292,6 +295,39 @@ void Video::present(float aspect, ImDrawData *overlay, float veil)
 	gl::ClearColor(0, 0, 0, 1);
 	gl::Clear(GL_COLOR_BUFFER_BIT);
 
+	if (power_on_active())
+	{
+		if (power_on_pixels())
+		{
+			if (!intro_tex_)
+			{
+				intro_tex_ = unsigned(create_texture(power_on_pixels(), 1280, 720));
+				gl::GenFramebuffers(1, &intro_fbo_);
+				gl::BindFramebuffer(GL_READ_FRAMEBUFFER, intro_fbo_);
+				gl::FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, intro_tex_, 0);
+			}
+			else if (intro_serial_ != power_on_serial())
+			{
+				gl::BindTexture(GL_TEXTURE_2D, intro_tex_);
+				gl::PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+				gl::TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1280, 720, 0, GL_RGBA, GL_UNSIGNED_BYTE, power_on_pixels());
+			}
+			intro_serial_ = power_on_serial();
+			gl::BindFramebuffer(GL_READ_FRAMEBUFFER, intro_fbo_);
+			const int x = (w - std::min(w, h * 16 / 9)) / 2;
+			const int y = (h - std::min(h, w * 9 / 16)) / 2;
+			gl::BlitFramebuffer(0, 0, 1280, 720, x, h - y, w - x, y, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+			gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+		}
+		SDL_GL_SwapWindow(window_);
+		return;
+	}
+	if (intro_fbo_)
+	{
+		gl::DeleteFramebuffers(1, &intro_fbo_);
+		gl::DeleteTextures(1, &intro_tex_);
+		intro_fbo_ = intro_tex_ = 0;
+	}
 	if (frame_fbo_ && frame_w_ && frame_h_)
 	{
 		float dw = float(w), dh = float(h);

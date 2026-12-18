@@ -47,6 +47,7 @@
 #endif
 
 #include "audio.h"
+#include "power-on.h"
 #include "core.h"
 #include "input.h"
 #include "log.h"
@@ -348,6 +349,7 @@ void usage()
 
 int main(int argc, char **argv)
 {
+	power_on_args(&argc, argv);
 	fs::path config_dir, logs_dir, game, core_file, dump_dir;
 	bool arcadia = false, headless = false, list_options = false;
 	int force_fullscreen = -1;
@@ -428,6 +430,7 @@ int main(int argc, char **argv)
 	// Settings: the file first, so definitions pick up its values.
 	Settings settings;
 	const fs::path settings_file = config_dir / "scarab.cfg";
+	if (headless) power_on_cancel();
 	settings.load(settings_file);
 	define_settings(settings);
 
@@ -486,6 +489,8 @@ int main(int argc, char **argv)
 	// Callbacks the core calls during load already (hardware rendering, input).
 	Video video;
 	Audio audio;
+	bool opening_ready = false;
+	std::vector<int16_t> first_audio;
 	Input input;
 	input.init(settings);
 	std::atomic<unsigned> frames{0};
@@ -498,11 +503,20 @@ int main(int argc, char **argv)
 		video.frame(data, w, h, pitch, int(core.pixel_format), core.hw.bottom_left_origin);
 	};
 	core.frontend.audio = [&](const int16_t *data, size_t n) {
-		if (!headless)
+		if (power_on_active())
+		{
+			if (n && (opening_ready || std::any_of(data, data + 2*n, [](int16_t s) { return s != 0; })))
+			{
+				opening_ready = true;
+				first_audio.insert(first_audio.end(), data, data + 2*n);
+			}
+		}
+		else if (!headless)
 			audio.push(data, n);
 	};
 	core.frontend.input_poll = [] { SDL_GameControllerUpdate(); };
 	core.frontend.input_state = [&](unsigned port, unsigned device, unsigned index, unsigned id) -> int16_t {
+		if (power_on_active()) return 0;
 		int16_t v = input.state(port, device, index, id);
 		if (port == 0 && scripted && (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_JOYPAD)
 			v = id == RETRO_DEVICE_ID_JOYPAD_MASK ? int16_t(v | int16_t(scripted)) : int16_t(v | ((scripted >> id) & 1));
@@ -707,9 +721,11 @@ int main(int argc, char **argv)
 		{
 			if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_CLOSE)
 				hot.quit = true;
+			if (power_on_active() && e.type != SDL_QUIT && e.type != SDL_CONTROLLERDEVICEADDED &&
+			    e.type != SDL_CONTROLLERDEVICEREMOVED) continue;
 			input.event(e, menu.is_open(), hot, keys);
 		}
-		input.update(hot);
+		if (!power_on_active()) input.update(hot);
 		if (hot.quit)
 			break;
 		if (hot.fullscreen)
@@ -811,7 +827,14 @@ int main(int argc, char **argv)
 			}
 		}
 
-		const bool running = !menu.is_open() && !paused;
+		const bool opening = power_on_active() && power_on_tick(settings.get_bool("Audio-Scarab", "Mute") ? 0 :
+		                                  settings.get_int("Audio-Scarab", "Volume"));
+		const bool running = !menu.is_open() && !paused && !(opening && opening_ready);
+		if (!opening && !first_audio.empty())
+		{
+			audio.push(first_audio.data(), first_audio.size() / 2);
+			first_audio.clear();
+		}
 		idle = !running || video.minimized();
 		if (audio.active())
 			audio.pause(!running);
@@ -862,6 +885,14 @@ int main(int argc, char **argv)
 			}
 			core.run();
 			const unsigned f = ++frames;
+			if (opening)
+			{
+				std::vector<uint8_t> rgb;
+				int w = 0, h = 0;
+				if (video.read_frame(rgb, w, h) && std::any_of(rgb.begin(), rgb.end(), [](uint8_t c) { return c > 3; }))
+					opening_ready = true;
+				if (opening_ready) { logf("Power On held at guest frame %u", f); break; }
+			}
 			if (!dump_dir.empty() && f % dump_every == 0)
 			{
 				std::vector<uint8_t> rgb;
@@ -900,6 +931,7 @@ int main(int argc, char **argv)
 	if (settings.dirty())
 		settings.save(settings_file);
 	input.shutdown();
+	power_on_cancel();
 	audio.close();
 	core.unload_game();
 	core.context_destroy();

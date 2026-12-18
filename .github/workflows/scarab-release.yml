@@ -19,7 +19,13 @@ permissions:
   contents: read
 
 jobs:
+  checks:
+    uses: ./.github/workflows/scarab-checks.yml
+    with:
+      release: true
+
   tag:
+    needs: checks
     permissions:
       contents: write
     name: Tag version
@@ -56,36 +62,24 @@ jobs:
         echo "Scarab ${version} (${tag})" >> "$GITHUB_STEP_SUMMARY"
 
   core:
-    name: Build Scarab BIOS and the core (Beetle PSX HW)
+    name: Build core with verified Scarab BIOS (Beetle PSX HW)
     needs: tag
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v4
       with:
         persist-credentials: false
-        ref: ${{ needs.tag.outputs.tag }}
+        ref: ${{ github.sha }}
         sparse-checkout: |
           external/beetle-psx
-          external/scarab-bios
 
-    - name: Install MinGW-w64 and the MIPS cross-compiler
+    # checks built the BIOS twice and byte-compared the tracked pair. Compile
+    # that exact verified header instead of rebuilding with Ubuntu's compiler.
+    - name: Install MinGW-w64
       run: |
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
-          gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix \
-          gcc-mipsel-linux-gnu g++-mipsel-linux-gnu
-
-    - name: Build Scarab BIOS
-      run: |
-        # The BIOS in every release is built from external/scarab-bios.
-        cp external/beetle-psx/deps/openbios/openbios.bin committed-bios.bin
-        sh external/scarab-bios/build.sh
-        if cmp -s committed-bios.bin external/beetle-psx/deps/openbios/openbios.bin; then
-          echo "Scarab BIOS matches the committed image" >> "$GITHUB_STEP_SUMMARY"
-        else
-          echo "::warning::Scarab BIOS built here differs from the committed image (a different compiler?); the release uses this build"
-        fi
-        echo "Scarab BIOS $(sha256sum external/beetle-psx/deps/openbios/openbios.bin | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
+          gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix
 
     - name: Build
       working-directory: external/beetle-psx
@@ -126,7 +120,7 @@ jobs:
     - uses: actions/checkout@v4
       with:
         persist-credentials: false
-        ref: ${{ needs.tag.outputs.tag }}
+        ref: ${{ github.sha }}
 
     - uses: ilammy/msvc-dev-cmd@v1
       with:
@@ -305,7 +299,7 @@ jobs:
     - uses: actions/checkout@v4
       with:
         persist-credentials: false
-        ref: ${{ needs.tag.outputs.tag }}
+        ref: ${{ github.sha }}
         fetch-depth: 0
     - uses: actions/download-artifact@v4
       with:

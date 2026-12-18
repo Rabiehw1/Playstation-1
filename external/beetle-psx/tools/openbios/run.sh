@@ -2,7 +2,7 @@
 # OpenBIOS lane: the image matches the header built from it and the SHA-256
 # in deps/openbios/README.md; then the built-in OpenBIOS boots a disc and a
 # side-loaded EXE with Skip BIOS off and on (openbios_boot_test.c), and
-# Skip BIOS reaches the disc's program sooner than the full boot does.
+# the quiet BIOS takes the same direct route with either setting.
 #
 # usage: tools/openbios/run.sh [core] [--heap|--cd-dir|--kernel-prefix]
 #   core defaults to the core in the tree root (MSYS2: the .dll)
@@ -17,12 +17,12 @@ CC="${CC:-cc}"
 case "$(uname -s)" in
    MINGW*|MSYS*|CYGWIN*)
       CORE="${1:-mednafen_psx_libretro.dll}"
-      HOST=tools/openbios/openbios_boot_test.exe
+      HOST=openbios_boot_test.exe
       LIBS=""
       ;;
    *)
       CORE="${1:-./mednafen_psx_libretro.so}"
-      HOST=tools/openbios/openbios_boot_test
+      HOST=openbios_boot_test
       LIBS="-ldl"
       ;;
 esac
@@ -47,9 +47,11 @@ case "$CORE" in
 esac
 
 $CC -std=c89 -pedantic -Wall -Wno-long-long -O1 -Ilibretro-common/include \
-   -o "$HOST" tools/openbios/openbios_boot_test.c $LIBS
-HOST="$(pwd)/$HOST"
+   -o "$WORK/$HOST" tools/openbios/openbios_boot_test.c $LIBS
+HOST="$WORK/$HOST"
 
+cp ../../tests/hello/hello.exe "$WORK/hello.exe"
+(cd "$WORK" && $RUN "$HOST" "$CORE" hello noskip)
 fail=0
 for content in cd exe; do
    for skip in noskip skip; do
@@ -71,13 +73,10 @@ if [ "${2:-}" = --kernel-prefix ]; then
 fi
 full="$(sed -n 's/.*from frame \([0-9]*\).*/\1/p' "$WORK/cd.noskip.log")"
 fast="$(sed -n 's/.*from frame \([0-9]*\).*/\1/p' "$WORK/cd.skip.log")"
-if [ -n "$full" ] && [ -n "$fast" ]; then
-   if [ "$fast" -lt "$full" ]; then
-      echo "ok   openbios Skip BIOS: frame $fast, full boot frame $full"
-   else
-      echo "FAIL openbios Skip BIOS: frame $fast, no sooner than full boot's $full"
-      fail=1
-   fi
+if [ -n "$full" ] && [ "$fast" = "$full" ]; then
+   echo "ok   quiet BIOS: both disc boots at frame $full"
+else
+   echo "FAIL quiet BIOS: missing or different boot frames ($fast, $full)"
+   fail=1
 fi
-rm -f "$HOST"
 exit $fail

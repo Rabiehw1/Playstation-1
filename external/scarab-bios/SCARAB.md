@@ -73,3 +73,26 @@ information during linking removes that path dependence while retaining the ID.
 A test-only edit to the firmware name in kernel/misc.c must fail verification
 until the tracked pair is regenerated. To roll back, revert the firmware
 change and generated files together, then rerun verification.
+
+## Release checks
+
+On Linux amd64 run `bash .github/scripts/core-checks.sh true true` from
+a clean checkout with Docker installed. The two arguments select BIOS
+and CHD respectively. The script pins the container image by digest and
+uses the signed Debian package snapshot from 2026-11-23. It reads the
+checkout without writing to it. The release workflow checks both suites
+before tagging and compiles the exact verified header. Development
+pushes and pull requests select tests by path. See the
+`scarab-core-checks` artifact for the logs, including on failure.
+
+Checks use only generated discs, the in-tree EXE and freely distributed
+firmware. At 84fab0d the old test expected a slower boot without Skip
+BIOS and chdman 0.276 failed to index a child image as a parent. The
+quiet build now reaches the probe at frame 175 with both settings and
+the direct EXE at frame 1. The test program changes background blue from
+16 to 128 on Cross. The CHD suite uses a standalone copy of the child to
+create a grandchild, then resolves the real three-image chain. All 12
+file and memory-cache comparisons covered 2,400 sectors each with no
+differences under ASan and UBSan. Revert the checks commit to restore
+the previous workflow and harnesses. Revert the generated pair and
+firmware build change together if returning to the original image.

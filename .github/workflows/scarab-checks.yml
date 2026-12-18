@@ -1,0 +1,58 @@
+name: Scarab core checks
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        required: true
+  pull_request:
+  push:
+    branches-ignore: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      bios: ${{ steps.suites.outputs.bios }}
+      chd: ${{ steps.suites.outputs.chd }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: suites
+        shell: bash
+        env:
+          RELEASE: ${{ inputs.release }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ "$RELEASE" == true ]]; then
+            printf 'bios=true\nchd=true\n' >> "$GITHUB_OUTPUT"
+          else
+            if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+              BASE=$(git merge-base origin/main HEAD || git hash-object -t tree /dev/null)
+            fi
+            git diff --no-renames --name-only -z "$BASE" HEAD | python3 .github/scripts/core-suites.py >> "$GITHUB_OUTPUT"
+          fi
+
+  regression:
+    needs: changes
+    if: needs.changes.outputs.bios == 'true' || needs.changes.outputs.chd == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run selected tests in the release toolchain
+        shell: bash
+        run: |
+          bash .github/scripts/core-checks.sh "${{ needs.changes.outputs.bios }}" "${{ needs.changes.outputs.chd }}" 2>&1 | tee core-checks.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scarab-core-checks
+          path: core-checks.log

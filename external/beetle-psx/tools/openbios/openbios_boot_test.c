@@ -8,7 +8,7 @@
  * to side-load an EXE; those addresses mean nothing in OpenBIOS, so a patch
  * written there breaks it.
  *
- * usage: openbios_boot_test <core> <cd|cd-bad-dir|cd-dir|cd-root-id|cd-kernel-prefix|exe|heap> <skip|noskip>
+ * usage: openbios_boot_test <core> <cd|cd-bad-dir|cd-dir|cd-root-id|cd-kernel-prefix|exe|heap|hello> <skip|noskip>
  * Runs in the current directory: it writes the disc or EXE there. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -470,15 +470,19 @@ static bool env_cb(unsigned cmd, void *data)
    }
 }
 
+/* tests/hello/hello.exe sets the background blue while Cross is held. */
+static int cross, blue = -1;
+
 static void video_cb(const void *d, unsigned w, unsigned h, size_t p)
 {
-   (void)d; (void)w; (void)h; (void)p;
+   if (d && d != RETRO_HW_FRAME_BUFFER_VALID && w > 5 && h > 5)
+      blue = ((const uint32_t *)((const uint8_t *)d + p * (h / 2)))[w / 8] & 255;
 }
 static void input_poll_cb(void) { }
 static int16_t input_state_cb(unsigned p, unsigned d, unsigned i, unsigned id)
 {
-   (void)p; (void)d; (void)i; (void)id;
-   return 0;
+   (void)i;
+   return cross && !p && d == RETRO_DEVICE_JOYPAD && id == RETRO_DEVICE_ID_JOYPAD_B;
 }
 static void audio_cb(int16_t l, int16_t r) { (void)l; (void)r; }
 static size_t audio_batch_cb(const int16_t *d, size_t frames)
@@ -520,7 +524,7 @@ int main(int argc, char **argv)
 
    if (argc < 4)
    {
-      fprintf(stderr, "usage: %s <core> <cd|cd-bad-dir|cd-dir|cd-root-id|cd-kernel-prefix|exe|heap> <skip|noskip>\n", argv[0]);
+      fprintf(stderr, "usage: %s <core> <cd|cd-bad-dir|cd-dir|cd-root-id|cd-kernel-prefix|exe|heap|hello> <skip|noskip>\n", argv[0]);
       return 2;
    }
    bad_dir = !strcmp(argv[2], "cd-bad-dir");
@@ -530,13 +534,18 @@ int main(int argc, char **argv)
    cd = bad_dir || cd_dir || parent_root_id || kernel_prefix || !strcmp(argv[2], "cd");
    skip = !strcmp(argv[3], "skip");
    heap = !strcmp(argv[2], "heap");
-   build_exe(heap, cd_dir);
-   if (cd ? !write_disc("probe", bad_dir, cd_dir, parent_root_id) : !write_exe("probe.exe"))
+   if (!strcmp(argv[2], "hello"))
+      content = "hello.exe";
+   else
    {
-      fprintf(stderr, "cannot write the content\n");
-      return 2;
+      build_exe(heap, cd_dir);
+      if (cd ? !write_disc("probe", bad_dir, cd_dir, parent_root_id) : !write_exe("probe.exe"))
+      {
+         fprintf(stderr, "cannot write the content\n");
+         return 2;
+      }
+      content = cd ? "probe.cue" : "probe.exe";
    }
-   content = cd ? "probe.cue" : "probe.exe";
 
    if (!(core = CORE_OPEN(argv[1])))
    {
@@ -568,6 +577,19 @@ int main(int argc, char **argv)
    {
       fprintf(stderr, "openbios %s %s: load failed\n", argv[2], argv[3]);
       return 1;
+   }
+   if (!strcmp(argv[2], "hello"))
+   {
+      int before;
+      for (n = 0; n < 120; n++)
+         run();
+      before = blue;
+      cross = 1;
+      for (; n < 180; n++)
+         run();
+      printf("openbios hello: background blue before and during Cross: %d %d\n",
+            before, blue);
+      return before < 0 || before > 40 || blue < 100;
    }
    ram = (const uint8_t *)memory_data(RETRO_MEMORY_SYSTEM_RAM);
    if (!ram)

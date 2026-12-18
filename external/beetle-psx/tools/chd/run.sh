@@ -73,7 +73,7 @@ for c in cdzs cdlz cdzl cdfl; do
       cdfl) name="CD FLAC" ;;
    esac
    chdman createcd -f -c "$c" -i "$WORK/base.cue" -o "$WORK/$c.chd" \
-      >/dev/null 2>&1
+      >/dev/null
    # A codec that fell back to storing hunks uncompressed would leave
    # nothing for this test to decode, so its row in the hunk table has to
    # be there.
@@ -83,36 +83,32 @@ done
 
 # Parent chain: the child stores the hunks it changed and copies the rest
 # from the parent, so most of its sectors are decoded out of parent.chd.
-# chdman cannot index a parent that has a parent of its own, so the
-# grandchild stores every hunk itself; it checks that a three-image chain
-# is found and opened, not hunk resolution two levels down.
+# chdman cannot index a parent that requires another image. Build a standalone
+# child with the same combined SHA1 outside the search directory. The reader
+# must then resolve grandchild -> child -> parent using only the chain.
 mkdir -p "$WORK/chain"
 chdman createcd -f -c cdzs -i "$WORK/base.cue" -o "$WORK/chain/parent.chd" \
-   >/dev/null 2>&1
+   >/dev/null
 chdman createcd -f -c cdzs,cdlz -i "$WORK/child.cue" \
-   -op "$WORK/chain/parent.chd" -o "$WORK/chain/child.chd" >/dev/null 2>&1
+   -op "$WORK/chain/parent.chd" -o "$WORK/chain/child.chd" >/dev/null
 chdman info -v -i "$WORK/chain/child.chd" | grep -q "%  Copy from parent" \
    || { echo "child.chd copies nothing from its parent" >&2; exit 1; }
+chdman createcd -f -c cdzs -i "$WORK/child.cue" -o "$WORK/independent.chd" >/dev/null
 chdman createcd -f -c cdzs,cdfl -i "$WORK/grandchild.cue" \
-   -op "$WORK/chain/child.chd" -o "$WORK/chain/grandchild.chd" >/dev/null 2>&1
+   -op "$WORK/independent.chd" -o "$WORK/chain/grandchild.chd" >/dev/null
+chdman info -v -i "$WORK/chain/grandchild.chd" | grep -q "%  Copy from parent" \
+   || { echo "grandchild.chd copies nothing from its parent" >&2; exit 1; }
 
 export ASAN_OPTIONS=detect_leaks=1:abort_on_error=1
-fail=0
-for c in cdzs cdlz cdzl cdfl; do
-   for m in file memcache; do
-      "$WORK/chd_read_test" "$WORK/base.cue" "$WORK/$c.chd" "$m" | tail -1 \
-         | grep -q PASS || { echo "FAIL: $c ($m)"; fail=1; }
+for img in cdzs cdlz cdzl cdfl child grandchild; do
+   case $img in
+      child|grandchild) cue="$WORK/$img.cue"; image="$WORK/chain/$img.chd" ;;
+      *) cue="$WORK/base.cue"; image="$WORK/$img.chd" ;;
+   esac
+   for mode in file memcache; do
+      # Preserve diagnostics and fail on the executable's status, including
+      # sanitizer failures that occur after the final line of stdout.
+      "$WORK/chd_read_test" "$cue" "$image" "$mode"
    done
 done
-for img in child grandchild; do
-   for m in file memcache; do
-      "$WORK/chd_read_test" "$WORK/$img.cue" "$WORK/chain/$img.chd" "$m" \
-         | tail -1 | grep -q PASS || { echo "FAIL: $img ($m)"; fail=1; }
-   done
-done
-
-if [ $fail = 0 ]; then
-   echo "chd_read_test: all images PASS"
-else
-   exit 1
-fi
+echo "chd_read_test: all images PASS"

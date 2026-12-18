@@ -266,7 +266,7 @@ void define_settings(Settings &s)
 			d.page = page;
 			d.control = Control::PadButton;
 			d.help = "The controller button for the PlayStation's " + std::string(b.label) +
-			         ". Choose it, then press the button. The Guide (Xbox) button always opens this menu.";
+			         ". Choose it, then press the button. Guide (Xbox) or Esc opens this menu.";
 			s.define(d);
 		}
 	}

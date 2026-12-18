@@ -27,7 +27,7 @@ constexpr unsigned kDeviceJoystick = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 
 // What a frame of events asked for, outside the game.
 struct Hotkeys
 {
-	bool menu = false;          // Guide, Select + Start held, F2, Esc
+	bool menu = false;          // Guide, Select + Start held, Esc
 	bool fullscreen = false;    // F11, Alt + Enter
 	bool save_state = false;    // F5
 	bool load_state = false;    // F7

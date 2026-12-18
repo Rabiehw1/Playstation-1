@@ -257,7 +257,7 @@ bool tick(Stream &m, int volume) {
     }
     const auto *keys = SDL_GetKeyboardState(nullptr);
     bool skip = keys[SDL_SCANCODE_ESCAPE];
-    bool held = skip || keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_SPACE] || keys[SDL_SCANCODE_F2];
+    bool held = skip || keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_SPACE];
 #ifdef POWER_ON_SDL3
     int count = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&count);

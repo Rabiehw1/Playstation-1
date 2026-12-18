@@ -341,7 +341,9 @@ void Input::event(const SDL_Event &e, bool menu_open, Hotkeys &hot, MenuKeys &me
 	case SDL_KEYDOWN:
 	{
 		const SDL_Keycode k = e.key.keysym.sym;
-		if (k == SDLK_F2 || (k == SDLK_ESCAPE && !menu_open))
+		if (k == SDLK_ESCAPE && e.key.repeat)
+			break;
+		if (k == SDLK_ESCAPE && !menu_open)
 		{
 			hot.menu = true;
 			break;

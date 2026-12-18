@@ -31,7 +31,7 @@ Arcadia starts it as `scarab -config_path <data> -logs_path <logs> <game>`.
 
 | Key or button | |
 |---|---|
-| Guide (Xbox) button, Select + Start held for a second, F2, Esc | Game menu |
+| Guide (Xbox) button, Select + Start held for a second, Esc | Game menu |
 | F5 / F7 / F6 | Save state / Load state / Next slot |
 | F11, Alt + Enter | Full screen |
 | F12 | Screenshot |

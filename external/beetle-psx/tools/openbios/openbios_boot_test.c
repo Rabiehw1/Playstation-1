@@ -8,7 +8,7 @@
  * to side-load an EXE; those addresses mean nothing in OpenBIOS, so a patch
  * written there breaks it.
  *
- * usage: openbios_boot_test <core> <cd|cd-bad-dir|cd-dir|exe|heap> <skip|noskip>
+ * usage: openbios_boot_test <core> <cd|cd-bad-dir|cd-dir|cd-root-id|exe|heap> <skip|noskip>
  * Runs in the current directory: it writes the disc or EXE there. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -303,7 +303,7 @@ static int write_exe(const char *path)
 
 /* A disc whose SYSTEM.CNF boots the probe; its name is a serial, as the
  * core takes a disc for a PlayStation one by its BOOT line */
-static int write_disc(const char *base, bool bad_dir, bool cd_dir)
+static int write_disc(const char *base, bool bad_dir, bool cd_dir, bool parent_root_id)
 {
    static uint8_t s[2048];
    static const char cnf[] =
@@ -347,6 +347,8 @@ static int write_disc(const char *base, bool bad_dir, bool cd_dir)
    s[132] = s[139] = cd_dir ? 22 : 10;                   /* path table size */
    s[140] = 22;                            /* L path table at 22 */
    dir_record(s + 156, "\0", 1, 18, root_size, 1);
+   /* Some discs encode the root identifier as a parent (1) in the PVD. */
+   if (parent_root_id) s[156 + 33] = 1;
    put_sector(f, 16, s);
    memset(s, 0, sizeof(s));
    s[0] = 0xFF;
@@ -514,20 +516,21 @@ int main(int argc, char **argv)
    const char *content;
    uint32_t count_at_check = 0;
    int n, seen = -1, cd;
-   bool bad_dir, heap, cd_dir;
+   bool bad_dir, heap, cd_dir, parent_root_id;
 
    if (argc < 4)
    {
-      fprintf(stderr, "usage: %s <core> <cd|cd-bad-dir|cd-dir|exe|heap> <skip|noskip>\n", argv[0]);
+      fprintf(stderr, "usage: %s <core> <cd|cd-bad-dir|cd-dir|cd-root-id|exe|heap> <skip|noskip>\n", argv[0]);
       return 2;
    }
    bad_dir = !strcmp(argv[2], "cd-bad-dir");
    cd_dir = !strcmp(argv[2], "cd-dir");
-   cd = bad_dir || cd_dir || !strcmp(argv[2], "cd");
+   parent_root_id = !strcmp(argv[2], "cd-root-id");
+   cd = bad_dir || cd_dir || parent_root_id || !strcmp(argv[2], "cd");
    skip = !strcmp(argv[3], "skip");
    heap = !strcmp(argv[2], "heap");
    build_exe(heap, cd_dir);
-   if (cd ? !write_disc("probe", bad_dir, cd_dir) : !write_exe("probe.exe"))
+   if (cd ? !write_disc("probe", bad_dir, cd_dir, parent_root_id) : !write_exe("probe.exe"))
    {
       fprintf(stderr, "cannot write the content\n");
       return 2;

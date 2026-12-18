@@ -50,6 +50,11 @@ void psyqo::ISO9660Parser::initialize(eastl::function<void(bool success)> callba
             return;
         }
         parseDirEntry(&m_buffer[156], &m_root);
+        // The PVD identifies the volume root by position. Some mastered discs
+        // encode its file identifier as the parent entry (1) instead of 0.
+        if ((m_root.type == DirEntry::CURRENT_DIR) || (m_root.type == DirEntry::PARENT_DIR)) {
+            m_root.type = DirEntry::DIRECTORY;
+        }
         m_cachedEntry = m_root;
         m_cdrom->readSectors(m_root.LBA, 1, m_buffer, [this](bool success) {
             if (success) {

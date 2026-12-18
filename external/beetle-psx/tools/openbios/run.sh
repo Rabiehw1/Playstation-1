@@ -58,6 +58,7 @@ for content in cd exe; do
    done
 done
 (cd "$WORK" && $RUN "$HOST" "$CORE" cd-bad-dir noskip) || fail=1
+(cd "$WORK" && $RUN "$HOST" "$CORE" cd-root-id noskip) || fail=1
 if [ "${2:-}" = --heap ]; then
    (cd "$WORK" && $RUN "$HOST" "$CORE" heap noskip) || fail=1
 fi

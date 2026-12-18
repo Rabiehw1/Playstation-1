@@ -151,8 +151,9 @@ static void crc_table_init(void)
 
       for (j = 0; j < 8; j++)
       {
+         uint32_t top = r & 0x80000000u;
          r <<= 1;
-         if ((r & 0x80000000) != 0)
+         if (top)
             r ^= EDC_POLY;
       }
 

@@ -81,6 +81,13 @@ private:
 	Settings *settings_ = nullptr;
 	std::array<SDL_GameController *, kPorts> pads_{};
 	std::array<std::array<uint16_t, 2>, kPorts> rumble_{}; // strong, weak
+	// Last motor command per physical controller. Refresh sustained vibration before SDL expires it.
+	struct MotorState
+	{
+		Uint16 low = 0, high = 0;
+		Uint32 sent = 0;
+	};
+	std::array<MotorState, kPorts> motors_{};
 	bool suspended_ = false;
 	bool fast_forward_ = false;
 	Uint32 combo_since_ = 0;

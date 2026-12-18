@@ -479,6 +479,12 @@ int main(int argc, char **argv)
 	session::set_game(game);
 	const std::string name = u8(game.stem());
 
+#ifdef _WIN32
+	// Keep Windows device detection and raw controller messages off the render thread.
+	SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");
+	// A Guide overlay can take focus. Keep our borderless window drawable.
+	SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+#endif
 	SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 	SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
 	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0)
@@ -719,6 +725,9 @@ int main(int argc, char **argv)
 	}
 	while (!quit)
 	{
+		const auto poll_start = clock::now();
+		bool guide = false;
+		Uint32 guide_delay = 0;
 		Hotkeys hot;
 		MenuKeys keys;
 		SDL_Event e;
@@ -728,9 +737,15 @@ int main(int argc, char **argv)
 				hot.quit = true;
 			if (power_on_active() && e.type != SDL_QUIT && e.type != SDL_CONTROLLERDEVICEADDED &&
 			    e.type != SDL_CONTROLLERDEVICEREMOVED) continue;
+			if (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE)
+			{
+				guide = true;
+				guide_delay = SDL_GetTicks() - e.cbutton.timestamp;
+			}
 			input.event(e, menu.is_open(), hot, keys);
 		}
 		if (!power_on_active()) input.update(hot);
+		const auto polled = clock::now();
 		if (hot.quit)
 			break;
 		if (hot.fullscreen)
@@ -841,9 +856,12 @@ int main(int argc, char **argv)
 			first_audio.clear();
 		}
 		idle = !running || video.minimized();
+		const auto laid_out = clock::now();
 		if (audio.active())
 			audio.pause(!running);
+		const auto audio_done = clock::now();
 		input.apply_rumble(running);
+		const auto input_done = clock::now();
 
 		if (av_changed)
 		{
@@ -916,6 +934,21 @@ int main(int argc, char **argv)
 		                         ? core.av.geometry.aspect_ratio
 		                         : float(core.av.geometry.base_width) / float(std::max(1u, core.av.geometry.base_height));
 		video.present(aspect, headless ? nullptr : menu.draw_data(), menu.veil());
+		if (menu_open || hot.menu)
+		{
+			// The core is intentionally paused here, so the frame watchdog cannot detect a stalled menu.
+			const auto presented = clock::now();
+			if (hot.menu || presented - poll_start >= std::chrono::milliseconds(250))
+			{
+				auto ms = [](clock::duration t) { return std::chrono::duration<double, std::milli>(t).count(); };
+				logf("Menu %s (%s): Guide queue %u ms, events %.1f ms, UI %.1f ms, audio %.1f ms, "
+				     "rumble %.1f ms, frame %.1f ms, focus %d, minimized %d",
+				     menu.is_open() ? "open" : "closed", guide ? "Guide" : hot.menu ? "shortcut" : "navigation",
+				     unsigned(guide_delay), ms(polled - poll_start), ms(laid_out - polled), ms(audio_done - laid_out),
+				     ms(input_done - audio_done),
+				     ms(presented - input_done), SDL_GetKeyboardFocus() == video.window(), video.minimized());
+			}
+		}
 		// Without vsync, or when the display didn't wait (minimised), don't spin.
 		if (!headless && (to_run == 0 || video.minimized()))
 			SDL_Delay(1);

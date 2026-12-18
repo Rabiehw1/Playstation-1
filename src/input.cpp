@@ -125,6 +125,8 @@ void Input::open_pad(int joystick_index)
 		if (!pad)
 			return;
 		pads_[size_t(port)] = pad;
+		motors_[size_t(port)] = {};
+		rumble_[size_t(port)] = {};
 		logf("Port %d: %s", port + 1, SDL_GameControllerName(pad) ? SDL_GameControllerName(pad) : "controller");
 		return;
 	}
@@ -257,11 +259,16 @@ void Input::apply_rumble(bool active)
 		SDL_GameController *pad = pads_[size_t(port)];
 		if (!pad)
 			continue;
-		auto &r = rumble_[size_t(port)];
-		if (!active || !enabled || (!r[0] && !r[1]))
-			SDL_GameControllerRumble(pad, 0, 0, 0);
-		else
-			SDL_GameControllerRumble(pad, Uint16(r[0] * scale), Uint16(r[1] * scale), 250);
+		const auto &r = rumble_[size_t(port)];
+		const Uint16 low = active && enabled ? Uint16(r[0] * scale) : 0;
+		const Uint16 high = active && enabled ? Uint16(r[1] * scale) : 0;
+		auto &motor = motors_[size_t(port)];
+		const Uint32 now = SDL_GetTicks();
+		// Stop once on menu entry. Avoid synchronous driver calls on every idle frame.
+		if (low == motor.low && high == motor.high && ((!low && !high) || now - motor.sent < 125))
+			continue;
+		SDL_GameControllerRumble(pad, low, high, low || high ? 250 : 0);
+		motor = {low, high, now};
 	}
 }
 

@@ -166,13 +166,14 @@ static int findNextDirectory(int directoryID, char *name) {
 }
 static int findDirectoryEntryForFilename(int id, const char *filename) {
     static char fullFilename[128];
-    if (filename[0] == '\\') {
-        strcpy(fullFilename, filename);
-    } else {
-        strcpy(fullFilename, g_cdromCWD);
-        strcat(fullFilename, "\\");
-        strcat(fullFilename, filename);
+    size_t length = strlen(filename);
+    size_t directoryLength = filename[0] == '\\' ? 0 : strlen(g_cdromCWD) + 1;
+    if (length >= sizeof(fullFilename) - directoryLength) return -1;
+    if (directoryLength) {
+        memcpy(fullFilename, g_cdromCWD, directoryLength - 1);
+        fullFilename[directoryLength - 1] = '\\';
     }
+    memcpy(fullFilename + directoryLength, filename, length + 1);
 
     int depth = 0;
     const char *src = fullFilename;
@@ -196,6 +197,7 @@ static int findDirectoryEntryForFilename(int id, const char *filename) {
                 break;
             }
 
+            if (dst == localName + sizeof(localName) - 1) return -1;
             *dst++ = c;
         }
         *dst = 0;
@@ -342,9 +344,19 @@ struct DirEntry *dev_cd_nextFile(struct File *file, struct DirEntry *entry) {
 }
 
 int dev_cd_chdir(struct File *file, char *name) {
-    char *ptr = g_cdromCWD;
-    char c;
-    while ((c = *name++)) *ptr++ = toupper(c);
-    *ptr = 0;
-    return cdromReadPathTable();
+    size_t length = strlen(name);
+    while (length && name[length - 1] == '\\') length--;
+    size_t prefix = length && name[0] != '\\';
+    if (length + prefix >= sizeof(g_cdromCWD)) {
+        file->errno = PSXEINVAL;
+        return 0;
+    }
+    if (!cdromReadPathTable()) {
+        file->errno = PSXEBUSY;
+        return 0;
+    }
+    if (prefix) g_cdromCWD[0] = '\\';
+    for (size_t i = 0; i < length; i++) g_cdromCWD[i + prefix] = toupper(name[i]);
+    g_cdromCWD[length + prefix] = 0;
+    return 1;
 }

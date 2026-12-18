@@ -40,6 +40,7 @@ SOFTWARE.
 #include "monitor/transport.h"
 #include "scarabbios/cdrom/cdrom.h"
 #include "scarabbios/fileio/fileio.h"
+#include "scarabbios/gpu/gpu.h"
 #include "scarabbios/kernel/events.h"
 #include "scarabbios/kernel/globals.h"
 #include "scarabbios/kernel/handlers.h"
@@ -258,7 +259,11 @@ static void loadSystemCnf(const char *systemCnf, struct Configuration *configura
 #endif
 
 #define HEAP_SIZE 0x2000
+#if !defined(SCARABBIOS_BOARD_SYS573) && !defined(SCARABBIOS_BOARD_ZN1) && !defined(SCARABBIOS_BOARD_ZN2)
+static uint8_t s_heap[HEAP_SIZE] __attribute__((section(".bss.kernel_heap"), aligned(8)));
+#else
 static uint8_t s_heap[HEAP_SIZE];
+#endif
 
 static void kernelSetup() {
     psxprintf("KERNEL SETUP!\n");
@@ -414,6 +419,8 @@ static void boot(char *systemCnfPath, char *binaryPath) {
     startShell(7);
 
 #ifndef SCARABBIOS_BOOT_MODE_NO_CDROM
+    // Stop shell GPU DMA and clear queued commands before the disc boot.
+    GPU_abort();
     POST = 8;
     IMASK = 0;
     IREG = 0;

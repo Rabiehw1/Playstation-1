@@ -42,6 +42,7 @@ char *psxstrtok(char *str, const char *delim);
 const char *psxbcopy(const void *src, void *dst, int n);
 const char *psxbzero(void *ptr, int n);
 int psxbcmp(const void *s1, const void *s2, int n);
+void *psxmemset(void *dst, int value, int count);
 uint32_t psxrand();
 void psxsrand(uint32_t seed);
 const void *psxlsearch(const char *key, const char *base, int nmemb, size_t size,

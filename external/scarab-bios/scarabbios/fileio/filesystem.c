@@ -57,6 +57,25 @@ struct DirEntry *firstFile(const char *filepath, struct DirEntry *entry) {
 
 struct DirEntry *nextFile(struct DirEntry *entry) { return g_firstFile->device->nextFile(g_firstFile, entry); }
 
+int psxchdir(const char *path) {
+    struct Device *device;
+    struct File file = {0};
+    int deviceId;
+
+    if (!path) return 0;
+    const char *directory = splitFilepathAndFindDevice(path, &device, &deviceId);
+    if (directory == (const char *)-1 || !device->chdir) {
+        psxerrno = PSXENODEV;
+        return 0;
+    }
+    file.deviceId = deviceId;
+    file.device = device;
+    int (*change)(struct File *, const char *) = device->chdir;
+    int result = change(&file, directory);
+    if (!result) psxerrno = file.errno;
+    return result;
+}
+
 int format(const char *deviceName) {
     struct File *file = findEmptyFile();
     if (!file) {

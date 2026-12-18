@@ -134,7 +134,10 @@ const char *splitFilepathAndFindDevice(const char *name, struct Device **device,
     while (*name == ' ') name++;
     deviceName[0] = 0;
 
-    for (dPtr = deviceName; *name != ':' && *name != 0; name++) *dPtr++ = *name;
+    for (dPtr = deviceName; *name != ':' && *name != 0; name++) {
+        if (dPtr == deviceName + sizeof(deviceName) - 1) return (const char *)-1;
+        *dPtr++ = *name;
+    }
     *dPtr = 0;
 
     dPtr = deviceName;

@@ -28,6 +28,10 @@ WORK=${TMPDIR:-/tmp}/chd_read_test.$$
 mkdir -p "$WORK"
 trap 'rm -rf "$WORK"' EXIT
 
+$CC -O1 -g $CF -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I$LC/include -o "$WORK/lec_test" tools/chd/lec_test.c "$CD/lec.c"
+"$WORK/lec_test"
+
 SRC="tools/chd/chd_read_test.c tools/chd/stub.c
      mednafen/general.c mednafen/error.c mednafen/cdstream.c
      $CD/CDAccess.c $CD/CDAccess_CCD.c $CD/CDAccess_Image.c

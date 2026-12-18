@@ -161,6 +161,12 @@ const void *psxbcopy(const void *src, void *dst, int n) {
     return src;
 }
 
+// BIOS A(2Bh) treats the length as a signed 32-bit value.
+void *psxmemset(void *dst, int value, int count) {
+    if (!dst || count <= 0) return NULL;
+    return memset(dst, value, (size_t)count);
+}
+
 const void *psxbzero(void *ptr, int n) {
     if (!ptr || n <= 0) return NULL;
     memset(ptr, 0, n);

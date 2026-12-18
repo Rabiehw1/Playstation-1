@@ -172,7 +172,7 @@ static const void *romA0table[0xc0] = {
     strchr, strrchr, strchr, strrchr, // 1c
     psxstrpbrk, psxstrspn, psxstrcspn, psxstrtok, // 20
     strstr, toupper, tolower, psxbcopy, // 24
-    psxbzero, psxbcmp, memcpy, memset, // 28
+    psxbzero, psxbcmp, memcpy, psxmemset, // 28
     memmove, psxbcmp, memchr, psxrand, // 2c
     psxsrand, qsort, unimplementedThunk /*atof*/, user_malloc, // 30
     user_free, psxlsearch, psxbsearch, wrapper_calloc, // 34
@@ -229,7 +229,7 @@ void *B0table[0x60] = {
     psxread, psxwrite, psxclose, psxioctl, // 34
     psxexit, isFileConsole, psxgetc, psxputc, // 38
     psxgetchar, psxputchar, psxgets, psxputs, // 3c
-    unimplementedThunk, format, firstFile, nextFile, // 40
+    psxchdir, format, firstFile, nextFile, // 40
     psxrename, psxerase, unimplementedThunk, addDevice, // 44
     removeDevice, printInstalledDevices, initCard, startCard, // 48
     stopCard, cardInfoInternal, mcWriteSector, mcReadSector, // 4c

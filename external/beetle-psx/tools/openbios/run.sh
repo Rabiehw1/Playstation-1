@@ -4,8 +4,12 @@
 # side-loaded EXE with Skip BIOS off and on (openbios_boot_test.c), and
 # Skip BIOS reaches the disc's program sooner than the full boot does.
 #
-# usage: tools/openbios/run.sh [core]
+# usage: tools/openbios/run.sh [core] [--heap|--cd-dir|--kernel-prefix]
 #   core defaults to the core in the tree root (MSYS2: the .dll)
+#   --heap tests the user allocation ABI against a core built with the current
+#   BIOS sources. Older checked-in bootstrap images lack this ABI.
+#   --cd-dir tests changing and using the working directory on CD-ROM.
+#   --kernel-prefix checks the zeroed low RAM prefix with a rebuilt BIOS.
 set -e
 cd "$(dirname "$0")/../.."
 CC="${CC:-cc}"
@@ -54,6 +58,17 @@ for content in cd exe; do
       cat "$WORK/$content.$skip.log"
    done
 done
+(cd "$WORK" && $RUN "$HOST" "$CORE" cd-bad-dir noskip) || fail=1
+(cd "$WORK" && $RUN "$HOST" "$CORE" cd-root-id noskip) || fail=1
+if [ "${2:-}" = --heap ]; then
+   (cd "$WORK" && $RUN "$HOST" "$CORE" heap noskip) || fail=1
+fi
+if [ "${2:-}" = --cd-dir ]; then
+   (cd "$WORK" && $RUN "$HOST" "$CORE" cd-dir noskip) || fail=1
+fi
+if [ "${2:-}" = --kernel-prefix ]; then
+   (cd "$WORK" && $RUN "$HOST" "$CORE" cd-kernel-prefix noskip) || fail=1
+fi
 full="$(sed -n 's/.*from frame \([0-9]*\).*/\1/p' "$WORK/cd.noskip.log")"
 fast="$(sed -n 's/.*from frame \([0-9]*\).*/\1/p' "$WORK/cd.skip.log")"
 if [ -n "$full" ] && [ -n "$fast" ]; then

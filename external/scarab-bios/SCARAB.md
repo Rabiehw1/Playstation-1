@@ -32,6 +32,8 @@ benchmarks and documentation), and the shared build files. nugget's own README i
 - `scarabbios/main/main.c`: the kernel's start-up banner reads
   "PS-X Realtime Kernel Scarab BIOS" and credits OpenBIOS and Scarab.
 - `scarabbios/kernel/misc.c`: GetSystemInfo(2) names the kernel "Scarab BIOS".
+- `scarabbios/kernel/alloc.c` implements word-aligned user allocations with the
+  size and free flag immediately before each returned pointer.
 - Everywhere: the source says Scarab BIOS where nugget says OpenBIOS. The `openbios`
   folder is `scarabbios`, `common/kernel/openbios.h` is `common/kernel/scarabbios.h`,
   and names such as `OPENBIOS_*`, `getOpenBiosApiVersion()` and `__openbios_*` are

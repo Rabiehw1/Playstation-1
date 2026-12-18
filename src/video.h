@@ -71,6 +71,7 @@ private:
 	// Hardware framebuffer
 	unsigned fbo_ = 0, fbo_tex_ = 0, fbo_depth_ = 0, fbo_w_ = 0, fbo_h_ = 0;
 	// Software frames
+	unsigned intro_tex_ = 0, intro_fbo_ = 0, intro_serial_ = 0;
 	unsigned sw_tex_ = 0, sw_fbo_ = 0, sw_w_ = 0, sw_h_ = 0;
 	// The frame to show: which framebuffer, its size and orientation.
 	unsigned frame_fbo_ = 0, frame_w_ = 0, frame_h_ = 0;

@@ -43,7 +43,8 @@ target_include_directories(scarab-imgui PUBLIC external/imgui)
 target_compile_definitions(scarab-imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_DISABLE_DEMO_WINDOWS)
 
 if(WIN32)
-    add_executable(scarab WIN32)
+    add_executable(scarab WIN32 src/power-on.cpp)
+    target_link_libraries(scarab PRIVATE mfuuid uuid)
 else()
     add_executable(scarab)
 endif()
@@ -80,4 +81,5 @@ endif()
 
 add_custom_command(TARGET scarab POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:scarab>/data
+    COMMAND ${CMAKE_COMMAND} -E touch $<TARGET_FILE_DIR:scarab>/data/arcadia-startup-v1
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/data/fonts $<TARGET_FILE_DIR:scarab>/data/fonts)

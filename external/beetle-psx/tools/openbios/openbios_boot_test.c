@@ -162,9 +162,14 @@ static const uint32_t probe_code[] = {
 static const uint32_t heap_probe[] = {
    0x3C108010u,   /* lui   s0,0x8010 (result buffer) */
    0x36110104u,   /* ori   s1,s0,0x0104 (heap base) */
+   0x240A005Au,   /* li    t2,0x5a (word used by startup code) */
+   0xAE2A0000u,   /* sw    t2,0(s1) */
    0x02202021u,   /* move  a0,s1 */
    0x24050024u,   /* li    a1,36 */
    BIOS_A0(0x39),
+   0x8E2A0000u,   /* lw    t2,0(s1) */
+   0,
+   0xAE0A0034u,   /* sw    t2,52(s0) */
    0x24040005u,   /* li    a0,5 */
    BIOS_A0(0x33),
    0x00409021u,   /* move  s2,v0 */
@@ -200,6 +205,9 @@ static const uint32_t heap_probe[] = {
    0x02202021u,   /* move  a0,s1 */
    0x24050024u,   /* li    a1,36 */
    BIOS_A0(0x39),
+   0x8E2A0000u,   /* lw    t2,0(s1) */
+   0,
+   0xAE0A0038u,   /* sw    t2,56(s0) */
    0x24040002u,   /* li    a0,2 */
    0x24050003u,   /* li    a1,3 */
    BIOS_A0(0x37),
@@ -584,6 +592,11 @@ int main(int argc, char **argv)
    {
       unsigned i;
       uint32_t kernel_ptr = rd32(ram + PROBE_AT + 48);
+      if (rd32(ram + PROBE_AT + 52) != 0x5Au || rd32(ram + PROBE_AT + 56) != 32u)
+      {
+         printf("FAIL openbios heap: InitHeap wrote to caller storage before allocation\n");
+         return 1;
+      }
       if (kernel_ptr < 0xA000E000u || kernel_ptr > 0xA000FFF0u)
       {
          printf("FAIL openbios kernel heap: allocation at %08lx\n", (unsigned long)kernel_ptr);

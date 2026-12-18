@@ -26,6 +26,7 @@ SOFTWARE.
 
 #include "openbios/kernel/alloc.h"
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -300,10 +301,11 @@ __attribute__((section(".ramtext"))) void *kern_realloc(void *ptr_, size_t size_
 
 static uint8_t *s_userHeapStart;
 static uint8_t *s_userHeapEnd;
+static bool s_userHeapReady;
 
 static __attribute__((section(".ramtext"))) uint32_t *user_block(void *ptr) {
     uintptr_t address = (uintptr_t)ptr;
-    if (!s_userHeapStart || (address & USER_HEAP_MASK) ||
+    if (!s_userHeapReady || (address & USER_HEAP_MASK) ||
         address < (uintptr_t)s_userHeapStart + USER_HEAP_HEADER || address >= (uintptr_t)s_userHeapEnd)
         return NULL;
 
@@ -319,6 +321,15 @@ __attribute__((section(".ramtext"))) void *user_malloc(size_t size) {
     if (!s_userHeapStart || size > UINT32_MAX - USER_HEAP_MASK) return NULL;
     size = (size + USER_HEAP_MASK) & ~USER_HEAP_MASK;
     if (!size) size = USER_HEAP_HEADER;
+
+    // InitHeap records the range. Startup code may still use its first word
+    // until malloc turns that storage into an actual heap.
+    if (!s_userHeapReady) {
+        size_t capacity = (size_t)(s_userHeapEnd - s_userHeapStart) - USER_HEAP_HEADER;
+        if (size > capacity) return NULL;
+        *(uint32_t *)s_userHeapStart = capacity | USER_HEAP_FREE;
+        s_userHeapReady = true;
+    }
 
     uint8_t *cursor = s_userHeapStart;
     while ((size_t)(s_userHeapEnd - cursor) >= 2 * USER_HEAP_HEADER) {
@@ -388,13 +399,13 @@ __attribute__((section(".ramtext"))) void user_initheap(void *base, size_t size)
     size_t padding = (0u - start) & USER_HEAP_MASK;
     s_userHeapStart = NULL;
     s_userHeapEnd = NULL;
+    s_userHeapReady = false;
     if (!base || size <= padding || start > UINTPTR_MAX - size) return;
 
     size = (size - padding) & ~USER_HEAP_MASK;
     if (size < 2 * USER_HEAP_HEADER) return;
     s_userHeapStart = (uint8_t *)(start + padding);
     s_userHeapEnd = s_userHeapStart + size;
-    *(uint32_t *)s_userHeapStart = (size - USER_HEAP_HEADER) | USER_HEAP_FREE;
 }
 
 __attribute__((section(".ramtext"))) void kern_initheap(void *base, size_t size) {

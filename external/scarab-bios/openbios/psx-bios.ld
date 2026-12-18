@@ -152,10 +152,12 @@ SECTIONS {
 
     .data : {
         __data_start = .;
-        LONG(0); LONG(0); LONG(0); LONG(0);
-        LONG(0); LONG(0); LONG(0); LONG(0);
-        LONG(0); LONG(0); LONG(0); LONG(0);
-        LONG(0); LONG(0); LONG(0); LONG(0);
+        /* Keep the kernel prefix zeroed through RAM address 0x67f. Blast
+           Lacrosse reads 0x67c through an absent player pointer. Letting
+           compiler-dependent kernel instructions occupy this range can
+           turn that load into a misaligned pointer on the next access. */
+        FILL(0x00000000);
+        . = __data_start + 0x180;
         *(.ramtext)
         *(.data .data.* .gnu.linkonce.d.*)
         *(.data1)

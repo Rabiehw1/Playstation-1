@@ -8,7 +8,7 @@
  * to side-load an EXE; those addresses mean nothing in OpenBIOS, so a patch
  * written there breaks it.
  *
- * usage: openbios_boot_test <core> <cd|cd-bad-dir|cd-dir|cd-root-id|exe|heap> <skip|noskip>
+ * usage: openbios_boot_test <core> <cd|cd-bad-dir|cd-dir|cd-root-id|cd-kernel-prefix|exe|heap> <skip|noskip>
  * Runs in the current directory: it writes the disc or EXE there. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -516,17 +516,18 @@ int main(int argc, char **argv)
    const char *content;
    uint32_t count_at_check = 0;
    int n, seen = -1, cd;
-   bool bad_dir, heap, cd_dir, parent_root_id;
+   bool bad_dir, heap, cd_dir, parent_root_id, kernel_prefix;
 
    if (argc < 4)
    {
-      fprintf(stderr, "usage: %s <core> <cd|cd-bad-dir|cd-dir|cd-root-id|exe|heap> <skip|noskip>\n", argv[0]);
+      fprintf(stderr, "usage: %s <core> <cd|cd-bad-dir|cd-dir|cd-root-id|cd-kernel-prefix|exe|heap> <skip|noskip>\n", argv[0]);
       return 2;
    }
    bad_dir = !strcmp(argv[2], "cd-bad-dir");
    cd_dir = !strcmp(argv[2], "cd-dir");
    parent_root_id = !strcmp(argv[2], "cd-root-id");
-   cd = bad_dir || cd_dir || parent_root_id || !strcmp(argv[2], "cd");
+   kernel_prefix = !strcmp(argv[2], "cd-kernel-prefix");
+   cd = bad_dir || cd_dir || parent_root_id || kernel_prefix || !strcmp(argv[2], "cd");
    skip = !strcmp(argv[3], "skip");
    heap = !strcmp(argv[2], "heap");
    build_exe(heap, cd_dir);
@@ -590,6 +591,21 @@ int main(int argc, char **argv)
       printf("FAIL openbios %s %s: probe %s\n", argv[2], argv[3],
             seen < 0 ? "never ran" : "stopped");
       return 1;
+   }
+   if (kernel_prefix)
+   {
+      unsigned address;
+      /* Check live RAM after boot, including the word at 0x67c. */
+      for (address = 0x500; address < 0x680; address += 4)
+      {
+         uint32_t value = rd32(ram + address);
+         if (value)
+         {
+            printf("FAIL openbios kernel prefix: RAM[%04x] = %08lx\n",
+                  address, (unsigned long)value);
+            return 1;
+         }
+      }
    }
    if (heap)
    {

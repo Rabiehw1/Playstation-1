@@ -29,6 +29,11 @@ benchmarks and documentation), and the shared build files. nugget's own README i
 
 ## Scarab's changes
 
+- The built-in image uses the firmware's fast boot mode. It omits the
+  animated shell and its music while retaining the kernel, CD-ROM bootstrap
+  and the shell entry point used to launch PS-X EXE programs. This applies
+  both to standalone launches and launches from Arcadia.
+
 - `scarabbios/main/main.c`: the kernel's start-up banner reads
   "PS-X Realtime Kernel Scarab BIOS" and credits OpenBIOS and Scarab.
 - `scarabbios/kernel/misc.c`: GetSystemInfo(2) names the kernel "Scarab BIOS".

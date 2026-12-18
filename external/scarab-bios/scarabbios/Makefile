@@ -136,6 +136,7 @@ endif
 
 ifeq ($(BOOT_MODE),fast)
 CPPFLAGS += -DSCARABBIOS_BOOT_MODE_NO_SHELL
+SRCS := $(filter-out ../$(SCARABBIOS_SHELL)/shell_data.o,$(SRCS))
 else ifeq ($(BOOT_MODE),psexe)
 CPPFLAGS += -DSCARABBIOS_BOOT_MODE_NO_SHELL -DSCARABBIOS_BOOT_MODE_NO_CDROM
 endif

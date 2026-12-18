@@ -22,9 +22,16 @@ cp -R "$HERE/." "$WORK/"
 # The build folder's path is mapped away so the image (whose build id covers the
 # debug information) comes out the same wherever it is built.
 MAP="-ffile-prefix-map=$WORK=/scarab-bios"
-make -C "$WORK/scarabbios" -j"$JOBS" PREFIX="$PREFIX" FORMAT="$FORMAT" \
+make -C "$WORK/scarabbios" -j"$JOBS" BOOT_MODE=fast PREFIX="$PREFIX" FORMAT="$FORMAT" \
 	CC="$PREFIX-gcc $MAP" CXX="$PREFIX-g++ $MAP"
 
+# Keep the shell entry point for PS-X EXE loading, but never link the
+# animated shell or its music into Scarab's built-in firmware.
+"$PREFIX-nm" "$WORK/scarabbios/scarabbios.elf" > "$WORK/symbols"
+if ! grep -q ' startShell$' "$WORK/symbols" || grep -q ' _binary_shell_bin_start$' "$WORK/symbols"; then
+	echo "build.sh: expected the fast boot stub without the animated shell" >&2
+	exit 1
+fi
 BIN="$WORK/scarabbios/scarabbios.bin"
 if ! grep -a -q "PS-X Realtime Kernel Scarab BIOS" "$BIN"; then
 	echo "build.sh: the image has no Scarab BIOS banner" >&2

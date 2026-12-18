@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Hardware color lanes for the OpenGL renderer, run headless through glhost
 # (surfaceless EGL; llvmpipe works). Content is gen_color_exe.py; each run
 # dumps VRAM (0,0)-(255,255) as the content reads it back through GP0(C0h).
@@ -19,7 +20,7 @@ cd "$(dirname "$0")/../.."
 CORE="${1:-./mednafen_psx_hw_libretro.so}"
 OUT=/tmp/glhost_color_lanes
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=300
 
 make -s -C tools/glhost glhost

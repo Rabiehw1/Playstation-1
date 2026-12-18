@@ -1,3 +1,4 @@
+/* Scarab, 2026-12-18: use the shared scarab_ option keys. */
 /* Patch Manager lane.
  *
  *   patch_manager_test unit <serial>
@@ -1936,25 +1937,25 @@ static const char *cpu_scale;
 /* The 8 MiB RAM option's value, NULL for the console's 2 MiB */
 static const char *pm_test_ram_8mb;
 #ifdef HAVE_HW
-#define OPT_CPU_FREQ_SCALE "beetle_psx_hw_cpu_freq_scale"
-#define OPT_CPU_DYNAREC    "beetle_psx_hw_cpu_dynarec"
-#define OPT_LANE_TIME      "beetle_psx_hw_patch_lane_time"
-#define OPT_LANE_HOOK      "beetle_psx_hw_patch_lane_hook"
-#define OPT_PGXP_MODE      "beetle_psx_hw_pgxp_mode"
-#define OPT_INTERNAL_RES   "beetle_psx_hw_internal_resolution"
-#define OPT_GPU_THREAD     "beetle_psx_hw_gpu_thread"
-#define OPT_FRAME_DUPING   "beetle_psx_hw_frame_duping"
-#define OPT_ENABLE_8MB_RAM "beetle_psx_hw_enable_8mb_ram"
+#define OPT_CPU_FREQ_SCALE "scarab_cpu_freq_scale"
+#define OPT_CPU_DYNAREC    "scarab_cpu_dynarec"
+#define OPT_LANE_TIME      "scarab_patch_lane_time"
+#define OPT_LANE_HOOK      "scarab_patch_lane_hook"
+#define OPT_PGXP_MODE      "scarab_pgxp_mode"
+#define OPT_INTERNAL_RES   "scarab_internal_resolution"
+#define OPT_GPU_THREAD     "scarab_gpu_thread"
+#define OPT_FRAME_DUPING   "scarab_frame_duping"
+#define OPT_ENABLE_8MB_RAM "scarab_enable_8mb_ram"
 #else
-#define OPT_CPU_FREQ_SCALE "beetle_psx_cpu_freq_scale"
-#define OPT_CPU_DYNAREC    "beetle_psx_cpu_dynarec"
-#define OPT_LANE_TIME      "beetle_psx_patch_lane_time"
-#define OPT_LANE_HOOK      "beetle_psx_patch_lane_hook"
-#define OPT_PGXP_MODE      "beetle_psx_pgxp_mode"
-#define OPT_INTERNAL_RES   "beetle_psx_internal_resolution"
-#define OPT_GPU_THREAD     "beetle_psx_gpu_thread"
-#define OPT_FRAME_DUPING   "beetle_psx_frame_duping"
-#define OPT_ENABLE_8MB_RAM "beetle_psx_enable_8mb_ram"
+#define OPT_CPU_FREQ_SCALE "scarab_cpu_freq_scale"
+#define OPT_CPU_DYNAREC    "scarab_cpu_dynarec"
+#define OPT_LANE_TIME      "scarab_patch_lane_time"
+#define OPT_LANE_HOOK      "scarab_patch_lane_hook"
+#define OPT_PGXP_MODE      "scarab_pgxp_mode"
+#define OPT_INTERNAL_RES   "scarab_internal_resolution"
+#define OPT_GPU_THREAD     "scarab_gpu_thread"
+#define OPT_FRAME_DUPING   "scarab_frame_duping"
+#define OPT_ENABLE_8MB_RAM "scarab_enable_8mb_ram"
 #endif
 /* every patch's option starts at the patch's default */
 static int defaults_ok;
@@ -2680,9 +2681,9 @@ static int pmem_test(const char *core_path, const char *serial,
       return 1;
    }
 #ifdef HAVE_HW
-   extra_key   = "beetle_psx_hw_cpu_dynarec";
+   extra_key   = "scarab_cpu_dynarec";
 #else
-   extra_key   = "beetle_psx_cpu_dynarec";
+   extra_key   = "scarab_cpu_dynarec";
 #endif
    extra_value = dynarec;
    /* the patches stay off: they write the game's words, not this */
@@ -2834,9 +2835,9 @@ static int stray_test(const char *core_path, const char *serial,
       return 1;
    }
 #ifdef HAVE_HW
-   extra_key   = "beetle_psx_hw_cpu_dynarec";
+   extra_key   = "scarab_cpu_dynarec";
 #else
-   extra_key   = "beetle_psx_cpu_dynarec";
+   extra_key   = "scarab_cpu_dynarec";
 #endif
    extra_value = dynarec;
    opt_key     = game->patches[0].key;
@@ -3040,9 +3041,9 @@ static int wait_test(const char *core_path, const char *serial,
       return 1;
    }
 #ifdef HAVE_HW
-   extra_key   = "beetle_psx_hw_cpu_dynarec";
+   extra_key   = "scarab_cpu_dynarec";
 #else
-   extra_key   = "beetle_psx_cpu_dynarec";
+   extra_key   = "scarab_cpu_dynarec";
 #endif
    extra_value = dynarec;
    opt_key     = patch->key;

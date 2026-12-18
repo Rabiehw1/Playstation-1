@@ -183,6 +183,8 @@ jobs:
         if (-not (Test-Path "$pkg\data\fonts\MaterialSymbolsOutlined_Filled-Regular.ttf")) { throw "menu icon font missing" }
         Copy-Item C:\vcpkg\installed\x64-windows\bin\SDL2.dll -Destination $pkg
         Copy-Item "C:\vcpkg\installed\x64-windows\share\sdl2\copyright" "$licenses\sdl2-LICENSE.txt"
+        Copy-Item external\UPSTREAM.txt "$licenses\UPSTREAM.txt"
+        Copy-Item external\beetle-psx\deps\openbios\LICENSE.txt "$licenses\openbios-LICENSE.txt"
         Copy-Item external\beetle-psx\COPYING "$licenses\beetle-psx-COPYING.txt"
         Copy-Item external\beetle-psx\rhi\COPYING.parallel-psx "$licenses\parallel-psx-COPYING.txt"
         Copy-Item external\scarab-bios\LICENSE "$licenses\scarab-bios-LICENSE.txt"
@@ -228,6 +230,10 @@ jobs:
         $core = @($settings | Where-Object section -eq 'Core-Scarab')
         Write-Host "$($settings.Count) settings, $($core.Count) from the core"
         if ($core.Count -lt 50) { throw "the core's options are missing" }
+        if ($core | Where-Object key -NotLike 'scarab_*') { throw "Unexpected core option prefix" }
+        if ($core | Where-Object hint -Match 'Mednafen|Beetle|Libretro') { throw "Unexpected core help text" }
+        $card = $core | Where-Object key -eq 'scarab_use_mednafen_memcard0_method'
+        if (($card.choices -join ',') -ne 'libretro,mednafen') { throw "Memory card values changed" }
         # Exercise argument removal and check the real exit status after SDL cleanup.
         $argsWithIntro = @('--arcadia-startup-v1', 'missing.mp4', '0', '--list-settings', '--config-dir', 'cfg')
         $intro = Start-Process -FilePath .\package\scarab.exe -ArgumentList $argsWithIntro -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput intro-settings.json

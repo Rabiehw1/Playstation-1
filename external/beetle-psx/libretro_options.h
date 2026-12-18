@@ -26,11 +26,8 @@
 
 /* BEETLE_OPT_PREFIX "x" is BEETLE_OPT(x) as a bare string literal, to
  * join to others (libretro_core_options_intl.h) */
-#ifdef HAVE_HW
-#define BEETLE_OPT_PREFIX "beetle_psx_hw_"
-#else
-#define BEETLE_OPT_PREFIX "beetle_psx_"
-#endif
+/* Scarab, 2026-12-18: both renderers share one settings namespace. */
+#define BEETLE_OPT_PREFIX "scarab_"
 #define BEETLE_OPT(_o) (BEETLE_OPT_PREFIX # _o)
 
 #endif

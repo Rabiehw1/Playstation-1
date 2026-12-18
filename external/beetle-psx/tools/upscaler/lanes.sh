@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Temporal upscaler lanes for the Vulkan renderer: vkhost offers the core
 # a frontend upscaler (VKHOST_UPSCALER) over gen_motion_exe.py's scene and
 # check.py checks what the core hands it: inputs with every frame, the
@@ -25,7 +26,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/vk_upscaler
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=90
 FIRST=60
 LIMIT=8

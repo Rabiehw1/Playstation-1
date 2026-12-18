@@ -1175,7 +1175,13 @@ MenuAction GameMenu::update(const MenuKeys &input, const MenuState &state, unsig
 			ImGui::TextColored(kGrey, "%s", state.launched_by_arcadia ? "ARCADIA / SCARAB" : "SCARAB");
 			const float full = ImGui::GetContentRegionAvail().x;
 			if (d.page_kind == PageKind::Settings)
-				d.draw_settings(line, full, card_height);
+			{
+				const float top = ImGui::GetCursorPosY();
+				ImGui::PushTextWrapPos(0.0f);
+				ImGui::TextColored(kGrey, "%s", "PS1 core: Beetle PSX HW (Mednafen, GPL-2.0)\nBIOS based on OpenBIOS (PCSX-Redux, MIT)");
+				ImGui::PopTextWrapPos();
+				d.draw_settings(line, full, card_height - (ImGui::GetCursorPosY() - top));
+			}
 			else
 				d.draw_files(state, line, full, card_height);
 		}

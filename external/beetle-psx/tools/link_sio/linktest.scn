@@ -1,3 +1,4 @@
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Two consoles run linktest.exe joined by the link cable: each sends 256
 # bytes and checks the 256 it takes, at once from frame 0. The cable is
 # pulled at frame 400 and plugged back at 460, and each runs a second
@@ -6,8 +7,8 @@
 console 0 core=beetle rom=linktest
 console 1 core=beetle rom=linktest
 system sys
-option 0 beetle_psx_hw_renderer software
-option 1 beetle_psx_hw_renderer software
+option 0 scarab_renderer software
+option 1 scarab_renderer software
 0 cable 0:0 1:0
 390 expect 0 system 983040 4
 390 expect 1 system 983040 4

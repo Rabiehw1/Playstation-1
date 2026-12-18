@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Lightrec threaded-compiler regression lane.
 #
 # Builds the software core three ways and runs the self-modifying EXE from
@@ -181,7 +182,7 @@ lane_run_store() {
 	ASAN_OPTIONS=detect_leaks=1:fast_unwind_on_malloc=0 \
 	TSAN_OPTIONS=halt_on_error=1 \
 	timeout 600 "$HOST" ./mednafen_psx_libretro.so "$LOADJOINEXE" 160 "$1" "" selfcheck
-	LRHOST_VARS="beetle_psx_dynarec_spgp_opt=enabled" \
+	LRHOST_VARS="scarab_dynarec_spgp_opt=enabled" \
 	ASAN_OPTIONS=detect_leaks=1:fast_unwind_on_malloc=0 \
 	TSAN_OPTIONS=halt_on_error=1 \
 	timeout 600 "$HOST" ./mednafen_psx_libretro.so "$SPGPEXE" 300 "$1" $STORE_ITER selfcheck
@@ -215,7 +216,7 @@ lane_run_tag() {
 # with the CPU overclocked: every one is taken (checks itself)
 lane_run_keyoff() {
 	ASAN_OPTIONS=detect_leaks=1:fast_unwind_on_malloc=0 \
-	LRHOST_VARS="beetle_psx_cpu_freq_scale=400%" \
+	LRHOST_VARS="scarab_cpu_freq_scale=400%" \
 	"$HOST" ./mednafen_psx_libretro.so "$KEYOFFEXE" 120 "$1" "" selfcheck
 }
 

@@ -1,3 +1,4 @@
+/* Scarab, 2026-12-18: use the shared scarab_ option keys. */
 /* GPU thread lane: the software renderer draws the same picture, at the
  * same emulated timing, on the GPU thread as inline.
  *
@@ -892,28 +893,28 @@ static int thread_on(void)
 
 static const char *get_var(const char *key)
 {
-   if (!strcmp(key, "beetle_psx_skip_bios"))
+   if (!strcmp(key, "scarab_skip_bios"))
       return "enabled";
-   if (!strcmp(key, "beetle_psx_renderer"))
+   if (!strcmp(key, "scarab_renderer"))
       return "software";
-   if (!strcmp(key, "beetle_psx_cpu_dynarec"))
+   if (!strcmp(key, "scarab_cpu_dynarec"))
       return "disabled";
-   if (!strcmp(key, "beetle_psx_internal_resolution"))
+   if (!strcmp(key, "scarab_internal_resolution"))
       return resolution;
-   if (!strcmp(key, "beetle_psx_gpu_thread"))
+   if (!strcmp(key, "scarab_gpu_thread"))
    {
       /* a lane count: the lanes draw bands at every resolution */
       if (thread_mode[0] >= '1' && thread_mode[0] <= '8')
          return thread_mode;
       return thread_on() ? "enabled" : "disabled";
    }
-   if (!strcmp(key, "beetle_psx_pgxp_mode"))
+   if (!strcmp(key, "scarab_pgxp_mode"))
       return pgxp_mode;
-   if (!strcmp(key, "beetle_psx_pgxp_texture"))
+   if (!strcmp(key, "scarab_pgxp_texture"))
       return "enabled";
-   if (!strcmp(key, "beetle_psx_deinterlacer"))
+   if (!strcmp(key, "scarab_deinterlacer"))
       return deint_mode;
-   if (!strcmp(key, "beetle_psx_line_render"))
+   if (!strcmp(key, "scarab_line_render"))
       return line_mode;
    return NULL;
 }

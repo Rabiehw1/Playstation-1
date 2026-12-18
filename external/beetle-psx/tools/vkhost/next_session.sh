@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Second-session VRAM check: a game unloaded and the next one loaded into
 # the same core instance (no dlclose in between) must start from blank VRAM.
 #
@@ -56,7 +57,7 @@ exe(sys.argv[1] + '/red.exe', fill)
 exe(sys.argv[1] + '/blank.exe', [])
 PY
 
-VKHOST_VARS="beetle_psx_hw_display_vram=enabled${VKHOST_VARS:+;$VKHOST_VARS}" \
+VKHOST_VARS="scarab_display_vram=enabled${VKHOST_VARS:+;$VKHOST_VARS}" \
 VKHOST_NEXT_CONTENT="$work/blank.exe" \
    "$here/vkhost" "$core" "$work/red.exe" - "$frames" "$work/out"
 

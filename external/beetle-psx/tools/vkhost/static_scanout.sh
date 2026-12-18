@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Static-screen scanout lanes for the Vulkan renderer, run headless through
 # vkhost (lavapipe works). Content is gen_copy_exe.py, a still picture,
 # with and without gp1loop (display start and mode sent again, unchanged,
@@ -20,7 +21,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/vk_static_scanout
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=200
 
 make -s -C tools/vkhost vkhost

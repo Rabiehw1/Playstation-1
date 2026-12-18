@@ -1,3 +1,4 @@
+/* Scarab, 2026-12-18: use the shared scarab_ option keys. */
 /* Software rasterizer span lane.
  *
  * The probe EXE sends one fixed GP0 command list through DMA channel 2 in
@@ -414,13 +415,13 @@ static void log_cb(enum retro_log_level level, const char *fmt, ...)
 
 static const char *get_var(const char *key)
 {
-   if (!strcmp(key, "beetle_psx_skip_bios"))
+   if (!strcmp(key, "scarab_skip_bios"))
       return "enabled";
-   if (!strcmp(key, "beetle_psx_renderer"))
+   if (!strcmp(key, "scarab_renderer"))
       return "software";
-   if (!strcmp(key, "beetle_psx_cpu_dynarec"))
+   if (!strcmp(key, "scarab_cpu_dynarec"))
       return "disabled";
-   if (!strcmp(key, "beetle_psx_internal_resolution"))
+   if (!strcmp(key, "scarab_internal_resolution"))
       return resolution;
    return NULL;
 }

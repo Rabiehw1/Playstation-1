@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # GPUSTAT's draw mode bits after GP0(E1h) and textured polygons with
 # "allow texture disable" (GP1 09h) on and off: gen_e1_exe.py, ps1-tests
 # gpu/gp0-e1 and a polygon's texpage through the same gate, checked by
@@ -22,7 +23,7 @@ $CC -O1 -Ilibretro-common/include -o "$WORK/host" tools/lightrec/lightrec_host.c
 fail=0
 for cpu in disabled execute; do
    for thread in disabled enabled 4; do
-      if LRHOST_VARS="beetle_psx_gpu_thread=$thread" \
+      if LRHOST_VARS="scarab_gpu_thread=$thread" \
          "$WORK/host" "$CORE" "$WORK/e1.exe" 60 $cpu "" selfcheck \
          > "$WORK/log" 2>&1; then
          echo "[e1] cpu $cpu, gpu thread $thread: OK"

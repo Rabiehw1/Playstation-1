@@ -1,3 +1,4 @@
+/* Scarab, 2026-12-18: use the shared scarab_ option keys. */
 /* deint_test: the software renderer's 480i output, per deinterlacer.
  *
  * Loads the software core with a PS-X EXE written here: 640x480i, every
@@ -242,15 +243,15 @@ static void log_cb(enum retro_log_level level, const char *fmt, ...)
 
 static const char *get_var(const char *key)
 {
-   if (!strcmp(key, "beetle_psx_deinterlacer"))
+   if (!strcmp(key, "scarab_deinterlacer"))
       return deint_mode;
-   if (!strcmp(key, "beetle_psx_internal_resolution"))
+   if (!strcmp(key, "scarab_internal_resolution"))
       return resolution;
-   if (!strcmp(key, "beetle_psx_crop_overscan"))
+   if (!strcmp(key, "scarab_crop_overscan"))
       return crop;
-   if (!strcmp(key, "beetle_psx_skip_bios"))
+   if (!strcmp(key, "scarab_skip_bios"))
       return "enabled";
-   if (!strcmp(key, "beetle_psx_renderer"))
+   if (!strcmp(key, "scarab_renderer"))
       return "software";
    return NULL;
 }

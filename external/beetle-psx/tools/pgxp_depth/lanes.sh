@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # The PGXP Depth Buffer on OpenGL and Vulkan (gen_depth_exe.py's scene:
 # two interpenetrating GTE triangles, then one textured from the frame
 # being drawn, so Vulkan carries its depth group across a feedback split).
@@ -14,7 +15,7 @@ cd "$(dirname "$0")/../.."
 CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=$(mktemp -d)
-P=beetle_psx_hw
+P=scarab
 mkdir "$OUT/system" "$OUT/save"
 head -c 524288 /dev/zero > "$OUT/system/scph5501.bin"
 mkdir -p /tmp/vkhost_sys

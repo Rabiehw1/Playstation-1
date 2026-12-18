@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # VRAM-to-VRAM copy lanes for the hardware renderers. Content is
 # gen_copy_exe.py: overlapping, wrapping and masked GP0(80h) copies over a
 # patterned VRAM, read back whole through GP0(C0h) with the software
@@ -22,7 +23,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/glhost_copy_lanes
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=${FRAMES:-120}
 RAM="100000:100000"
 

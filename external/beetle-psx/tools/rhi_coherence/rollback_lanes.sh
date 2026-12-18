@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Rollback lanes for the VRAM readback coherence map, on the Vulkan renderer
 # (vkhost, lavapipe) and the OpenGL renderer (glhost, llvmpipe), with the
 # Software Framebuffer off so savestates read VRAM back from the GPU.
@@ -23,7 +24,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/rhi_rollback_lanes
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=360
 
 make -s -C tools/vkhost vkhost

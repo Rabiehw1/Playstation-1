@@ -1,3 +1,4 @@
+/* Scarab, 2026-12-18: use the shared scarab_ option keys. */
 /* lightrec_host: headless libretro frontend for the lightrec regression
  * lane.
  *
@@ -198,8 +199,8 @@ int main(int argc, char **argv)
       exact_sum_value = strtoul(argv[6] + 4, NULL, 10);
    }
 
-   add_var("beetle_psx_cpu_dynarec", mode);
-   add_var("beetle_psx_skip_bios", "enabled");
+   add_var("scarab_cpu_dynarec", mode);
+   add_var("scarab_skip_bios", "enabled");
    {
       const char *vars = getenv("LRHOST_VARS");
       if (vars)

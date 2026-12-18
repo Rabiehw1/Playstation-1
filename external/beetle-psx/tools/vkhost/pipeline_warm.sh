@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Pipeline warm-up lanes for the Vulkan renderer, run headless through
 # vkhost (lavapipe works). Content is tools/rhi_coherence/gen_frame_exe.py
 # (textured, semi-transparent and feedback draws, VRAM copies).
@@ -35,7 +36,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/vkhost_pipeline_warm
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=90
 
 make -s -C tools/vkhost vkhost

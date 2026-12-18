@@ -1,3 +1,4 @@
+/* Scarab, 2026-12-18: use the shared scarab_ option keys. */
 /* Software renderer benchmark: host time per frame for a fixed GPU load.
  *
  * A probe EXE sends one linked list of GPU commands by DMA again and
@@ -241,10 +242,8 @@ static void log_cb(enum retro_log_level level, const char *fmt, ...)
 
 static const char *get_var(const char *key)
 {
-   if (!strncmp(key, "beetle_psx_hw_", 14))
-      key += 14;
-   else if (!strncmp(key, "beetle_psx_", 11))
-      key += 11;
+   if (!strncmp(key, "scarab_", 7))
+      key += 7;
    else
       return NULL;
    if (!strcmp(key, "skip_bios"))           return "enabled";

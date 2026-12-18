@@ -1,3 +1,4 @@
+/* Scarab, 2026-12-18: use the shared scarab_ option keys. */
 /* spu_silent_test: the SPU's silent-voice skip against every voice mixed.
  *
  * Writes a PS-X EXE that plays the SPU for 64 frames over and over: each
@@ -261,15 +262,15 @@ static void log_cb(enum retro_log_level level, const char *fmt, ...)
 }
 static const char *get_var(const char *key)
 {
-   if (!strcmp(key, "beetle_psx_skip_bios"))
+   if (!strcmp(key, "scarab_skip_bios"))
       return "enabled";
-   if (!strcmp(key, "beetle_psx_renderer"))
+   if (!strcmp(key, "scarab_renderer"))
       return "software";
-   if (!strcmp(key, "beetle_psx_cpu_dynarec"))
+   if (!strcmp(key, "scarab_cpu_dynarec"))
       return "disabled";
-   if (!strcmp(key, "beetle_psx_gpu_thread"))
+   if (!strcmp(key, "scarab_gpu_thread"))
       return "disabled";
-   if (!strcmp(key, "beetle_psx_spu_silent_voice"))
+   if (!strcmp(key, "scarab_spu_silent_voice"))
       return frame_no >= OFF_FROM && frame_no < OFF_TO ? "disabled" : silent_opt;
    return NULL;
 }

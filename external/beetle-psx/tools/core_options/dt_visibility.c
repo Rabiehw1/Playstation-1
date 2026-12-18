@@ -1,3 +1,4 @@
+/* Scarab, 2026-12-18: use the shared scarab_ option keys. */
 /* The Display Transform's per-curve options are shown only while their
  * curve is selected.
  *
@@ -22,7 +23,7 @@
 
 #include "libretro.h"
 
-#define P "beetle_psx_hw_"
+#define P "scarab_"
 
 static const struct
 {

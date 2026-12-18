@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # End-of-frame resolve lanes for the OpenGL renderer, run headless through
 # glhost (llvmpipe works). At the end of a frame the renderer brings the
 # native copy of VRAM up to date with what the frame rendered. Content is
@@ -19,7 +20,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/gl_resolve_lanes
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=360
 
 make -s -C tools/glhost glhost

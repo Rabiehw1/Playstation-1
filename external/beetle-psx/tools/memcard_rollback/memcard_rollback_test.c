@@ -1,3 +1,4 @@
+/* Scarab, 2026-12-18: use the shared scarab_ option keys. */
 /* Memory card lane: a card the game writes reaches its file during play
  * under the frontend's rollbacks, as it does without them.
  *
@@ -218,18 +219,11 @@ static void log_cb(enum retro_log_level level, const char *fmt, ...)
 /* Answers the software core's keys and the hardware core's alike */
 static const char *get_var(const char *key)
 {
-   char name[64];
-   if (!strncmp(key, "beetle_psx_hw_", 14) && strlen(key) < sizeof(name))
-   {
-      strcpy(name, "beetle_psx_");
-      strcat(name, key + 14);
-      key = name;
-   }
-   if (!strcmp(key, "beetle_psx_skip_bios"))
+   if (!strcmp(key, "scarab_skip_bios"))
       return "enabled";
-   if (!strcmp(key, "beetle_psx_renderer"))
+   if (!strcmp(key, "scarab_renderer"))
       return "software";
-   if (!strcmp(key, "beetle_psx_enable_memcard1"))
+   if (!strcmp(key, "scarab_enable_memcard1"))
       return "enabled";
    return NULL;
 }

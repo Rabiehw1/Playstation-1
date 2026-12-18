@@ -1,3 +1,4 @@
+/* Scarab, 2026-12-18: use the shared scarab_ option keys. */
 /* crop_window_test: the overscan crop keeps the game's horizontal
  * display range.
  *
@@ -64,8 +65,8 @@ static int core_sym(core_handle core, const char *name, void *fn, size_t size)
 struct probe_case
 {
    const char *name;
-   const char *crop;           /* beetle_psx_crop_overscan */
-   const char *dupe;           /* beetle_psx_frame_duping */
+   const char *crop;           /* scarab_crop_overscan */
+   const char *dupe;           /* scarab_frame_duping */
    uint32_t    gp1_mode;       /* GP1(08h) */
    uint32_t    x1, x2;         /* GP1(06h) at boot */
    uint32_t    x1_late, x2_late; /* GP1(06h) after the delay, 0 = none */
@@ -216,15 +217,15 @@ static void log_cb(enum retro_log_level level, const char *fmt, ...)
 
 static const char *get_var(const char *key)
 {
-   if (!strcmp(key, "beetle_psx_crop_overscan"))
+   if (!strcmp(key, "scarab_crop_overscan"))
       return pc->crop;
-   if (!strcmp(key, "beetle_psx_aspect_ratio"))
+   if (!strcmp(key, "scarab_aspect_ratio"))
       return "corrected";
-   if (!strcmp(key, "beetle_psx_skip_bios"))
+   if (!strcmp(key, "scarab_skip_bios"))
       return "enabled";
-   if (!strcmp(key, "beetle_psx_frame_duping"))
+   if (!strcmp(key, "scarab_frame_duping"))
       return pc->dupe;
-   if (!strcmp(key, "beetle_psx_renderer"))
+   if (!strcmp(key, "scarab_renderer"))
       return "software";
    return NULL;
 }

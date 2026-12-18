@@ -1,3 +1,4 @@
+/* Scarab, 2026-12-18: use the shared scarab_ option keys. */
 /* glhost: headless libretro OpenGL (core profile) frontend for renderer
  * validation, the GL sibling of vkhost. Creates a surfaceless EGL desktop-GL
  * core context (llvmpipe in CI), hands the core an FBO as the "default
@@ -733,7 +734,7 @@ int main(int argc, char **argv)
     * silently invalidated every measurement this harness took above
     * 1x, because the savestate readback writes native-resolution rows
     * into what was then an upscale-strided buffer. */
-   add_var("beetle_psx_hw_renderer", "hardware_gl");
+   add_var("scarab_renderer", "hardware_gl");
    { const char *m = getenv("GLHOST_CTX");
      if (m && !strcmp(m, "gl2"))     ctx_gl2 = 1;
      if (m && !strcmp(m, "rejcore")) ctx_rejcore = 1; }

@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Savestate-load lanes for the hardware renderers with the Software
 # Framebuffer off, on Vulkan (vkhost, lavapipe) and OpenGL (glhost,
 # llvmpipe).
@@ -33,7 +34,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/rhi_hw_load_lanes
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=120
 
 make -s -C tools/vkhost vkhost

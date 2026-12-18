@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Fused HD pages under AddressSanitizer, UndefinedBehaviorSanitizer and
 # LeakSanitizer, on both hardware renderers (lavapipe, llvmpipe). Content
 # and pack as in fused_page_sync.sh: paletted uploads served as fused
@@ -15,7 +16,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/tt_fused_page_leaks
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=40
 LIBASAN=$(${CC:-cc} -print-file-name=libasan.so)
 

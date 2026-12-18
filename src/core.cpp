@@ -423,6 +423,37 @@ void Core::define_option(const std::string &key, const std::string &label, const
 		s.fallback = "disabled";
 		s.help = "Scarab always uses the built-in Scarab BIOS, an open-source replacement for the console's BIOS.";
 	}
+	// Only display text belongs here. The core still expects its original values.
+	if (key == "scarab_use_mednafen_memcard0_method")
+	{
+		for (auto &choice : s.choices)
+		{
+			if (choice.first == "libretro")
+				choice.second = "Standard (.srm)";
+			else if (choice.first == "mednafen")
+				choice.second = "Scarab (.mcr)";
+		}
+		s.help = "Choose the left memory card file extension. Both formats store identical data. "
+		         "Rename a copy to switch between .srm and .mcr. Restart required.";
+	}
+	if (key == "scarab_cpu_dynarec")
+		for (auto &choice : s.choices)
+			if (choice.first == "disabled")
+				choice.second = "Disabled (Scarab Interpreter)";
+
+	auto replace_help = [&](const std::string &from, const std::string &to) {
+		const auto pos = s.help.find(from);
+		if (pos != std::string::npos)
+			s.help.replace(pos, from.size(), to);
+	};
+	replace_help("Mednafen (.mcr)", "Scarab (.mcr)");
+	replace_help("set to Mednafen", "set to Scarab (.mcr)");
+	replace_help("'Libretro'", "'Standard (.srm)'");
+	replace_help("beetle interpreter", "Scarab interpreter");
+	replace_help(" (matches stock Beetle)", "");
+	replace_help("the current libretro frontend video driver", "the current video driver");
+	replace_help("in the libretro frontend", "in Scarab");
+	replace_help("libretro output resolution", "Scarab output resolution");
 	settings->define(s);
 	option_keys.push_back(key);
 }

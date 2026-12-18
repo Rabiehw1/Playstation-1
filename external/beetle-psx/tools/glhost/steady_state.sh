@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Steady-state resource lanes for the OpenGL renderer: after warm-up, a
 # frame must not re-specify buffers (glBufferData) or create GL objects.
 # glhost counts both and reports how many fell in the second half of the
@@ -26,7 +27,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/gl_steady_state
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=600
 LIMIT=16
 

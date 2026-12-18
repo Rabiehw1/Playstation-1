@@ -113,10 +113,8 @@ with their hashes.
 
 ### 2.1 Settings and values
 
-The option key is patch_scus94163_fps (with the core's option prefix,
-beetle_psx_ for the software build and beetle_psx_hw_ for the hardware
-one: a run of the game that passes the wrong one leaves every option at
-its default and proves nothing). The game's other option,
+Both the software and hardware builds use `scarab_patch_scus94163_fps`.
+The game's other options,
 patch_scus94163_xram and patch_scus94163_fastio, are in 4.12. The FPS
 values:
 

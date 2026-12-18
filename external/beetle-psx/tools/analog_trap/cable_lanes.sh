@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Analog cable lanes: the HDR post lanes' reference scene (white squares and
 # a mid-grey one on black) through every cable tier on the Vulkan renderer
 # (vkhost, lavapipe) and the OpenGL renderer (glhost, llvmpipe), 24-bit
@@ -15,7 +16,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/analog_cable_lanes
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=300
 
 make -s -C tools/vkhost vkhost

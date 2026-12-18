@@ -1,3 +1,4 @@
+/* Scarab, 2026-12-18: use the shared scarab_ option keys. */
 /* Hidden frame lane: a change to the display made in a frame the frontend
  * does not show (video off in RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE,
  * as RetroArch runs Run-Ahead's kept frames and Preemptive Frames'
@@ -182,18 +183,11 @@ static void log_cb(enum retro_log_level level, const char *fmt, ...)
 /* Answers the software core's keys and the hardware core's alike */
 static const char *get_var(const char *key)
 {
-   char name[64];
-   if (!strncmp(key, "beetle_psx_hw_", 14) && strlen(key) < sizeof(name))
-   {
-      strcpy(name, "beetle_psx_");
-      strcat(name, key + 14);
-      key = name;
-   }
-   if (!strcmp(key, "beetle_psx_skip_bios"))
+   if (!strcmp(key, "scarab_skip_bios"))
       return "enabled";
-   if (!strcmp(key, "beetle_psx_renderer"))
+   if (!strcmp(key, "scarab_renderer"))
       return "software";
-   if (!strcmp(key, "beetle_psx_frame_duping"))
+   if (!strcmp(key, "scarab_frame_duping"))
       return "enabled";
    return NULL;
 }

@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Synchronization validation lanes for the Vulkan renderer, run headless
 # through vkhost (lavapipe works) with the layer's synchronization checks
 # on: any hazard is a validation error and fails the lane.
@@ -23,7 +24,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/vkhost_sync_lanes
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 
 make -s -C tools/vkhost vkhost
 rm -rf "$OUT"

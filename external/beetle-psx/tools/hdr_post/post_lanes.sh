@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # HDR post-effect lanes: bloom, halation, chromatic aberration and the
 # scene-linear round trip they run through, on the Vulkan renderer (vkhost,
 # lavapipe works) and the OpenGL renderer (glhost, llvmpipe works). Output is
@@ -37,7 +38,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/hdr_post_lanes
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=300
 
 make -s -C tools/vkhost vkhost

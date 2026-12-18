@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Host cache maintenance lanes for the Vulkan renderer, run headless
 # through vkhost (lavapipe works) with VKHOST_NONCOHERENT, which reports
 # every host-visible memory type as non-coherent, as on GPUs whose host
@@ -22,7 +23,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/vk_host_caches
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=120
 
 make -s -C tools/vkhost vkhost

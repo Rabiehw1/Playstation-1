@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Software renderer managed savestates skip the VRAM pages no command wrote
 # since the last capture. With BEETLE_SW_VRAM_VERIFY=1 the core checks each
 # skipped page, and all of VRAM after each restore, against its capture and
@@ -11,7 +12,7 @@ cd "$(dirname "$0")/../.."
 CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=$(mktemp -d)
-P=beetle_psx_hw
+P=scarab
 FRAMES=30
 mkdir "$OUT/system" "$OUT/save"
 head -c 524288 /dev/zero > "$OUT/system/scph5501.bin"

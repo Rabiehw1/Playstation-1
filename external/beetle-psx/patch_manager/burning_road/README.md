@@ -555,7 +555,7 @@ Play test with the headless GL host (`tools/glhost`, llvmpipe), a real
 disc and the BIOS above in `GLHOST_SYSTEM_DIR`:
 
     GLHOST_SYSTEM_DIR=sys \
-    GLHOST_VARS="beetle_psx_hw_renderer=hardware;beetle_psx_hw_patch_burning_road_widescreen=16:9;beetle_psx_hw_patch_burning_road_road=enabled" \
+    GLHOST_VARS="scarab_renderer=hardware;scarab_patch_burning_road_widescreen=16:9;scarab_patch_burning_road_road=enabled" \
     GLHOST_INPUT="<frames>:<button>,..." \
     tools/glhost/glhost mednafen_psx_hw_libretro.so "Burning Road (USA).cue" - 8400 out
 

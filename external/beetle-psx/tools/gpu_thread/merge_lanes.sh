@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Band lanes' texture cache merge: a draw under the texture page while
 # the cache holds lines of it merges the lanes' caches into the one
 # drawing in order would hold, and what is drawn after reads stale lines
@@ -26,7 +27,7 @@ run()
    name=$1 scale=$2 gt=$3
    shift 3
    env "$@" GLHOST_SYSTEM_DIR="$OUT/system" GLHOST_SAVE_DIR="$OUT/save" GLHOST_FRAMEHASH=1 \
-   GLHOST_VARS="beetle_psx_hw_renderer=software;beetle_psx_hw_internal_resolution=$scale;beetle_psx_hw_gpu_thread=$gt" \
+   GLHOST_VARS="scarab_renderer=software;scarab_internal_resolution=$scale;scarab_gpu_thread=$gt" \
       tools/glhost/glhost "$CORE" "$OUT/merge.exe" - 60 "$OUT/$name" > "$OUT/$name.log" 2>&1
    grep -E 'frame [0-9]+ hash [0-9a-f]+$' "$OUT/$name.log" > "$OUT/$name.hash"
    test "$(wc -l < "$OUT/$name.hash")" -eq 60

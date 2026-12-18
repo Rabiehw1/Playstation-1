@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Nothing allocated during play: runs scenes on every renderer, with the
 # dynarec and its compiler threads, the GPU thread, PGXP, a savestate
 # save and load every frame and managed rollback every frame, under the
@@ -14,7 +15,7 @@ cd "$(dirname "$0")/../.."
 CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/allocwatch
-P=beetle_psx_hw
+P=scarab
 FRAMES=${FRAMES:-120}
 # A savestate or rollback every frame takes the same paths each frame
 STATE_FRAMES=${STATE_FRAMES:-60}

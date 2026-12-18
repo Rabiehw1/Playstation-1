@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Managed savestate lanes for the Vulkan renderer (vkhost, lavapipe).
 #
 # The host rolls back one frame every frame as RetroArch's Preemptive
@@ -31,7 +32,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/vk_lifetime_lanes
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=180
 LIMIT=8
 

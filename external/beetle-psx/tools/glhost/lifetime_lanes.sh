@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Compare upscaled rollback with and without managed states.
 # Usage: sh tools/glhost/lifetime_lanes.sh [core.so]
 set -eu
@@ -21,7 +22,7 @@ run()
    scale=$2
    shift 2
    env GLHOST_SYSTEM_DIR="$OUT/system" GLHOST_SAVE_DIR="$OUT/save" \
-      GLHOST_VARS="beetle_psx_hw_internal_resolution=$scale;beetle_psx_hw_renderer_software_fb=disabled;beetle_psx_hw_renderer=$renderer;beetle_psx_hw_gpu_thread=$gpu_thread" \
+      GLHOST_VARS="scarab_internal_resolution=$scale;scarab_renderer_software_fb=disabled;scarab_renderer=$renderer;scarab_gpu_thread=$gpu_thread" \
       GLHOST_FRAMEHASH=1 GLHOST_RAM_OUT="$OUT/$name.ram:1f0000:200" \
       BEETLE_RHI_COHERENCE_CHECK=1 "$@" \
       tools/glhost/glhost "$CORE" "$OUT/${exe:-frame}.exe" - 60 "$OUT/$name" \

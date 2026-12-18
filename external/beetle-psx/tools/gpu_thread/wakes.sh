@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # The emulation thread wakes a parked GPU thread once per GPU_RING_WAKE
 # words and where it must, not once per published batch: a wake is a
 # system call on the emulation thread. Counts the futex wakes of a run
@@ -22,7 +23,7 @@ fail=0
 check()
 {
    # $1 scene, $2 most wakes per frame
-   LRHOST_VARS="beetle_psx_gpu_thread=1" strace -f -e trace=futex -o "$OUT/$1.trace" \
+   LRHOST_VARS="scarab_gpu_thread=1" strace -f -e trace=futex -o "$OUT/$1.trace" \
       "$OUT/host" "$CORE" "$OUT/$1.exe" $FRAMES execute "" nosum > "$OUT/$1.log" 2>&1 || true
    # (these programs keep no result for the host to check: only the run counts)
    grep -q "frames=$FRAMES" "$OUT/$1.log" || { cat "$OUT/$1.log"; exit 1; }

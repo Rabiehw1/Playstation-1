@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Emulated GPU timing lanes: the GPU's busy time a game sees does not
 # depend on the renderer, the Software Framebuffer option, PGXP or Line
 # Render. Content is the gpu_thread probe
@@ -20,7 +21,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/glhost_timing_lanes
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=24
 WAITS="F0000:4"
 

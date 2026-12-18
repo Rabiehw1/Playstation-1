@@ -24,8 +24,8 @@ packed cache key, so both pack types share one cache + budget without aliasing.
 
 Two independent core options:
 
-- `beetle_psx_hw_hd_dump_mode`        — how textures are **dumped**: `{upload_rect (default), page_aligned, both}`.
-- `beetle_psx_hw_hd_replacement_mode` — how replacements are **looked up**: `{upload_rect (default), page_aligned}`.
+- `scarab_hd_dump_mode`        — how textures are **dumped**: `{upload_rect (default), page_aligned, both}`.
+- `scarab_hd_replacement_mode` — how replacements are **looked up**: `{upload_rect (default), page_aligned}`.
 
 `hd_dump_mode = both` writes **both** pack types in a single playthrough (to their two
 separate folders below), so you don't have to replay the game once per mode. The two
@@ -46,12 +46,12 @@ NOT interchangeable and cannot be converted offline** (a re-dump is required): t
 hash is computed over a different region of VRAM.
 
 The folder *location* honours the **HD Texture Folder** core option
-(`beetle_psx_hw_texture_directory`: content / system / save directory), and the
+(`scarab_texture_directory`: content / system / save directory), and the
 folders are created automatically when dumping/replacement is enabled.
 
 ## Cross-mode replacement fallback
 
-`beetle_psx_hw_hd_replacement_fallback` (`{disabled (default), enabled}`) lets the two
+`scarab_hd_replacement_fallback` (`{disabled (default), enabled}`) lets the two
 replacement modes back each other up rather than being strictly one-or-the-other. When
 the **active** `hd_replacement_mode` finds no match for a draw, the renderer checks the
 **other** mode's pack before falling back to native:

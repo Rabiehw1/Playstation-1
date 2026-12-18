@@ -1,3 +1,4 @@
+/* Scarab, 2026-12-18: use the shared scarab_ option keys. */
 /* vkhost: headless libretro Vulkan frontend for renderer validation.
  *
  * Loads a libretro core with a Vulkan hardware context on whatever Vulkan
@@ -1435,11 +1436,11 @@ int main(int argc, char **argv)
    /* Must be a value the option declares; an undeclared value leaves
     * the internal upscale on the CPU side, a state no frontend
     * produces (same defect the GL harness had). */
-   add_var("beetle_psx_hw_renderer", "hardware_vk");
-   add_var("beetle_psx_hw_pgxp_mode", "memory only");
-   add_var("beetle_psx_hw_color_format", "30bit_hdr");
-   add_var("beetle_psx_hw_internal_resolution", "1x");
-   add_var("beetle_psx_hw_filter", "nearest");
+   add_var("scarab_renderer", "hardware_vk");
+   add_var("scarab_pgxp_mode", "memory only");
+   add_var("scarab_color_format", "30bit_hdr");
+   add_var("scarab_internal_resolution", "1x");
+   add_var("scarab_filter", "nearest");
    {
       const char *e = getenv("VKHOST_VARS");
       if (e)

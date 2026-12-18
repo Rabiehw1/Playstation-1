@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Steady-state resource lanes for the Vulkan renderer: after warm-up, a
 # frame must not create Vulkan objects. vkhost counts every image, image
 # view, buffer, buffer view, framebuffer and memory allocation the core
@@ -22,7 +23,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/vk_steady_state
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=600
 LIMIT=8
 

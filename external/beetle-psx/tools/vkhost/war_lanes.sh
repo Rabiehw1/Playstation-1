@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Write-after-read lane for the Vulkan renderer, run headless through
 # vkhost (lavapipe works). Content is gen_war_exe.py with the display off,
 # so no scanout separates the frames: each pass a sprite samples a block
@@ -21,7 +22,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/vk_war_lanes
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=240
 RUNS=8
 

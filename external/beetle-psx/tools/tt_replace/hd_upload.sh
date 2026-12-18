@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # HD replacement uploads through the Vulkan renderer, run headless through
 # vkhost (lavapipe works). Builds a small synthetic replacement pack - no
 # game content: the texture a generated PS-X EXE uploads is dumped, then
@@ -22,7 +23,7 @@ REF="${2:-}"
 MAX="${3:-}"
 OUT=/tmp/tt_hd_upload
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=30
 
 make -s -C tools/vkhost vkhost

@@ -32,3 +32,17 @@ stb/
 ../data/fonts/
   Roboto and Roboto Condensed (Apache 2.0), Material Symbols (Apache 2.0),
   Font Awesome 6 Free solid (SIL OFL 1.1). Licences beside the fonts.
+
+Scarab changes, 2026-12-18
+- beetle-psx/libretro_options.h defines scarab_ as the single core option
+  prefix for both renderer builds. Tools, test hosts, scenarios and examples
+  use the same prefix. No key migration. The host in src/core.cpp presents
+  Scarab option labels without changing the core's serialized values.
+- scarab-bios/build.sh strips debug paths before the linker computes the
+  build ID. verify.sh compares two builds and the tracked ROM and header.
+- beetle-psx/deps/openbios/convert.sh supports isolated input and output.
+  The regenerated ROM and header use the pinned Debian build. The OpenBIOS
+  mark and Scarab BIOS banner are unchanged.
+- beetle-psx/tools/openbios checks both decoded headers and exercises the
+  quiet disc and PS-X EXE paths. tools/chd/run.sh builds a three-generation
+  fixture with chdman and propagates sanitizer failures.

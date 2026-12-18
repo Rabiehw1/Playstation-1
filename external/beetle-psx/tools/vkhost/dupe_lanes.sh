@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Frame duping lanes for the Vulkan renderer, run headless through vkhost
 # (lavapipe works). Content is gen_dupe_exe.py: a still picture, a quad
 # drawn each frame outside the display area, the display turned off
@@ -26,7 +27,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/vk_dupe_lanes
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=240
 
 make -s -C tools/vkhost vkhost

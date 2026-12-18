@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Fused HD pages through the Vulkan renderer, under the validation layer's
 # synchronization checks, run headless through vkhost (lavapipe works).
 # Content is gen_clut_exe.py: a 4 bpp page uploaded as two halves, both
@@ -22,7 +23,7 @@ CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=/tmp/tt_fused_page_sync
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=30
 
 make -s -C tools/vkhost vkhost

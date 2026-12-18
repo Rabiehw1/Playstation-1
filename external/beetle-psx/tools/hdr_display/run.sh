@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # HDR display-metadata lanes.
 #
 # 1. hdr_display_test: the PQ encode and the Rec.2020 -> panel matrix, under
@@ -97,8 +98,8 @@ mkdir -p /tmp/vkhost_sys
 run() {
    host="$1"; name="$2"; shift 2
    mkdir -p "$work/$host/$name"
-   opts="beetle_psx_hw_src_primaries=ntsc1953;beetle_psx_hw_video_cable=${CABLE:-off}"
-   opts="$opts;beetle_psx_hw_color_format=${FMT:-30bit_hdr}"
+   opts="scarab_src_primaries=ntsc1953;scarab_video_cable=${CABLE:-off}"
+   opts="$opts;scarab_color_format=${FMT:-30bit_hdr}"
    if [ "$host" = vk ]; then
       env VKHOST_VARS="$opts" VKHOST_DUMP_RAW=1 \
          VKHOST_DUMP_INTERVAL=$FRAMES "$@" \

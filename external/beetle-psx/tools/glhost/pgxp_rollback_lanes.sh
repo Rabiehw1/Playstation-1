@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # PGXP under rollback, on OpenGL and Vulkan: gen_motion_exe.py's
 # pgxp-rollback scene draws a GTE packet built in an earlier frame and a
 # vertex the vertex cache answers for, at 4x with PGXP on. Rolled back by
@@ -11,7 +12,7 @@ cd "$(dirname "$0")/../.."
 CORE="${1:-./mednafen_psx_hw_libretro.so}"
 case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 OUT=$(mktemp -d)
-P=beetle_psx_hw
+P=scarab
 mkdir "$OUT/system" "$OUT/save"
 head -c 524288 /dev/zero > "$OUT/system/scph5501.bin"
 # vkhost takes its BIOS from here

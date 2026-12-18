@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Pictures a patch has the core present, on the hardware renderers, run
 # headless through tools/glhost and tools/vkhost (llvmpipe and lavapipe
 # work). The content is the lane's own disc and picture program
@@ -32,7 +33,7 @@ case "$CORE" in /*) ;; *) CORE="$PWD/$CORE" ;; esac
 [ $# -gt 0 ] && shift
 LANES="${*:-gl1x gl4x gl2xhw gl2xblit vk1x vk4x vk2xhw vk2xmsaa}"
 CC="${CC:-cc}"
-P=beetle_psx_hw
+P=scarab
 FRAMES=320
 FIRST=100
 ROOT="$PWD"

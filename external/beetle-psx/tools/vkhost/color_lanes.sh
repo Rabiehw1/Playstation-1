@@ -1,4 +1,5 @@
 #!/bin/sh
+# Scarab, 2026-12-18: use the shared scarab_ option keys.
 # Display color lanes for the Vulkan renderer, run headless through vkhost
 # (lavapipe works). Content is tools/glhost/gen_color_exe.py. With the RGB
 # analog cable at 2x, supersampled scanout must present the white fill at
@@ -11,7 +12,7 @@ cd "$(dirname "$0")/../.."
 CORE="${1:-./mednafen_psx_hw_libretro.so}"
 OUT=/tmp/vkhost_color_lanes
 SYS=/tmp/vkhost_sys
-P=beetle_psx_hw
+P=scarab
 FRAMES=120
 
 make -s -C tools/vkhost vkhost

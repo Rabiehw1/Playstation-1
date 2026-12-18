@@ -181,6 +181,10 @@ jobs:
         $core = @($settings | Where-Object section -eq 'Core-Scarab')
         Write-Host "$($settings.Count) settings, $($core.Count) from the core"
         if ($core.Count -lt 50) { throw "the core's options are missing" }
+        # Exercise argument removal and check the real exit status after SDL cleanup.
+        $argsWithIntro = @('--arcadia-startup-v1', 'missing.mp4', '0', '--list-settings', '--config-dir', 'cfg')
+        $intro = Start-Process -FilePath .\package\scarab.exe -ArgumentList $argsWithIntro -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput intro-settings.json
+        if ($intro.ExitCode -ne 0) { throw "startup argument cleanup exited with $($intro.ExitCode)" }
 
         # A missing game is reported as such.
         $process = Start-Process -FilePath .\package\scarab.exe -ArgumentList @('--headless', '--frames', '10', '--config-dir', 'cfg', 'no-such-game.cue') -WindowStyle Hidden -Wait -PassThru

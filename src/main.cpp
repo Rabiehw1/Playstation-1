@@ -349,6 +349,11 @@ void usage()
 
 int main(int argc, char **argv)
 {
+	// SDL2 frees each original UTF-8 argument after SDL_main returns.
+	// Compact a private pointer list so no SDL allocation is freed twice.
+	std::vector<char *> arguments(argv, argv + argc);
+	arguments.push_back(nullptr);
+	argv = arguments.data();
 	power_on_args(&argc, argv);
 	fs::path config_dir, logs_dir, game, core_file, dump_dir;
 	bool arcadia = false, headless = false, list_options = false;

@@ -1,13 +1,6 @@
 // Scarab's in-game menu. See menu.h.
 //
-// The main page is the Arcadia game menu, built as Coppermine builds it
-// (ui/xui/popup-menu.cc, RootPopupMenu): a 720-pixel cream card; "Game menu" in
-// Roboto Condensed 26 with a close button; the "ARCADIA / ..." caption; tiles in
-// Roboto Condensed 34 with Font Awesome icons, 1.85 lines tall: Resume game; Save
-// state, Load state; Controllers, Settings; Change disc, Screenshot; Restart game,
-// Manage saves; and, below a rule, a borderless blue "Return to library". Change disc
-// is greyed out for single-disc games.
-//
+// The five game actions use the same navigation as the other Arcadia emulators.
 // The Settings page lists every setting: Scarab's own and all of Beetle PSX's core
 // options, on pages named after the core's option categories.
 //
@@ -25,6 +18,7 @@
 #include <fstream>
 
 #include "imgui.h"
+#include "console_menu.h"
 
 namespace scarab
 {
@@ -61,10 +55,10 @@ enum Tile
 	TileRestart, TileManageSaves,
 };
 
-constexpr ImU32 kBlue = IM_COL32(15, 35, 173, 255);
-constexpr ImU32 kPaper = IM_COL32(249, 246, 241, 255);
-constexpr ImU32 kInk = IM_COL32(24, 24, 25, 255);
-const ImVec4 kGrey(0.4f, 0.4f, 0.4f, 1.0f);
+constexpr ImU32 kBlue = IM_COL32(83,72,143,255);
+constexpr ImU32 kPaper = console_menu::panel;
+constexpr ImU32 kInk = IM_COL32_WHITE;
+const ImVec4 kGrey(.76f, .78f, .86f, 1.0f);
 
 std::string utf8(ImWchar cp)
 {
@@ -239,16 +233,16 @@ struct GameMenu::Impl
 		};
 		caption = menu_font("Roboto-Medium.ttf", 16.0f);
 		medium = menu_font("RobotoCondensed-Regular.ttf", 26.0f);
-		tiles = menu_font("RobotoCondensed-Regular.ttf", 34.0f);
+		tiles = menu_font("RobotoCondensed-Regular.ttf", px / scale);
 		has_fa = false;
 		const std::string fa = font_file("font_awesome_6_1_1_solid.min.otf");
 		if (tiles != body && file_exists(fa))
 		{
 			ImFontConfig icons;
 			icons.MergeMode = true;
-			icons.GlyphOffset = ImVec2(0, -3 * scale);
-			icons.GlyphMinAdvanceX = 32.0f * scale;
-			has_fa = io.Fonts->AddFontFromFileTTF(fa.c_str(), 18.0f * scale, &icons, kFaRanges) != nullptr;
+			icons.GlyphOffset = ImVec2(0, 0);
+			icons.GlyphMinAdvanceX = px * 1.1f;
+			has_fa = io.Fonts->AddFontFromFileTTF(fa.c_str(), px * .85f, &icons, kFaRanges) != nullptr;
 		}
 		io.FontDefault = body;
 
@@ -273,27 +267,42 @@ struct GameMenu::Impl
 		return has_fa ? utf8(icon) + "  " + text : std::string(text);
 	}
 
-	void move(int dx, int dy)
+	bool restart = false, destructive = false;
+	int command = -1, sessionRow = 0;
+	int memory[5]{}, rows[5]{};
+	bool firstVisit=true;
+	static int group(std::string name)
 	{
-		const int i = item;
-		if (dy < 0 && i > 0)
-			item = i == kFooter ? kLastTile - 1 : std::max(0, i - 2);
-		else if (dy > 0 && i < kFooter)
-			item = i == 0 ? 1 : std::min(kFooter, i + 2);
-		else if (dx < 0 && i > 0 && i <= kLastTile && i % 2 == 0)
-			--item;
-		else if (dx > 0 && i > 0 && i < kLastTile && i % 2 == 1)
-			++item;
-		// Change disc is greyed out for single-disc games: step past it, or stay put.
-		if (item == TileChangeDisc && !disc_enabled)
-		{
-			if (dy > 0)
-				item = TileRestart;
-			else if (dy < 0)
-				item = TileControllers;
-			else
-				item = i;
+		for(auto& c:name) if(c>='A' && c<='Z') c+=32;
+		auto has=[&](const char* part){return name.find(part)!=std::string::npos;};
+		if(has("display")||has("video")||has("render")||has("pgxp")||has("graphic")||has("texture")) return 1;
+		if(has("audio")||has("sound")) return 2;
+		if(has("port ")||has("controller")||has("input")||has("pad")) return 3;
+		if(has("general")||has("emulation")||has("save")||has("hotkey")) return 0;
+		return 4;
+	}
+	int tab=0;
+	bool session=true;
+	void move(int, int dy)
+	{
+		const int order[]={TileResume,TileSave,TileLoad,TileSettings,kFooter};
+		for(int i=0;i<5;++i) if(item==order[i]) {item=order[std::clamp(i+dy,0,4)];return;}
+	}
+	void selectTab(int t)
+	{
+		if(mode!=Mode::Browse) return;
+		memory[tab]=session?-1:page;
+		rows[tab]=row;
+		tab=t;
+		session=t==0;
+		int target=-1;
+		for(int i=0;i<int(pages.size());++i) if(group(pages[i].name)==t){
+			if(target<0 || memory[t]==i) target=i;
 		}
+		if(target>=0) page=target;
+		if(!session && target<0) page=-1;
+		row=page>=0 && page<int(pages.size()) ? std::clamp(rows[tab],0,int(pages[page].entries.size())-1):0;
+		previous_row=-1;message.clear();
 	}
 
 	// ----- settings model -----
@@ -421,11 +430,10 @@ struct GameMenu::Impl
 	{
 		load_pages();
 		page_kind = PageKind::Settings;
-		page = 0;
-		for (size_t i = 0; i < pages.size(); i++)
-			if (first_page && pages[i].name == first_page)
-				page = int(i);
-		row = 0;
+		if(firstVisit){selectTab(0);firstVisit=false;}
+		if(first_page) selectTab(3);
+		if(page>=int(pages.size())) selectTab(0);
+		restart=false;
 		previous_row = -1;
 		mode = Mode::Browse;
 		message.clear();
@@ -437,22 +445,52 @@ struct GameMenu::Impl
 		mode = Mode::Browse;
 	}
 
-	void change_page(int dir)
+	void cycleGroup(int dir)
 	{
-		const int n = int(pages.size());
-		if (n == 0)
-			return;
-		page = (page + dir + n) % n;
-		row = 0;
-		previous_row = -1;
-		message.clear();
+		if(mode!=Mode::Browse || pages.empty()) return;
+		int n=int(pages.size());
+		for(int j=1;j<n;++j){
+			int target=(page+j*dir+n)%n;
+			if(group(pages[target].name)==tab){
+				page=target;row=0;previous_row=-1;message.clear();return;
+			}
+		}
+	}
+	void sessionAction(int dir,bool accept)
+	{
+		if(sessionRow==4 && settings){
+			int v=settings->get_int("Scarab","StateSlot");
+			settings->set("Scarab","StateSlot",std::to_string(std::clamp(v+dir,0,9)));
+		}
+		if(!accept) return;
+		if(sessionRow==0) command=TileScreenshot;
+		if(sessionRow==1 && disc_enabled) command=TileChangeDisc;
+		if(sessionRow==2){restart=true;destructive=false;}
+		if(sessionRow==3) command=TileManageSaves;
+		if(sessionRow==5 && page>=0 && page<int(pages.size()) && group(pages[page].name)==0) session=false;
 	}
 
 	// One frame of input on the Settings page; returns true when it should close.
 	bool settings_input(const MenuKeys &in)
 	{
-		if (pages.empty())
+		if(restart) {
+			if(in.left||in.right||in.up||in.down) destructive=!destructive;
+			if(in.accept && destructive) command=TileRestart;
+			if(in.cancel || in.accept) restart=false;
+			return false;
+		}
+		if(mode==Mode::Browse && (in.page_prev || in.page_next)){
+			selectTab((tab+(in.page_next?1:4))%5);
+			return false;
+		}
+		if(session){
+			if(in.up) sessionRow=std::max(0,sessionRow-1);
+			const bool preferences=page>=0 && page<int(pages.size()) && group(pages[page].name)==0;
+			if(in.down) sessionRow=std::min(preferences?5:4,sessionRow+1);
+			if(in.left||in.right||in.accept) sessionAction(in.left?-1:1,in.accept);
 			return in.cancel;
+		}
+		if(page<0 || pages.empty()) return in.cancel;
 		page = std::clamp(page, 0, int(pages.size()) - 1);
 		Page &pg = pages[size_t(page)];
 		row = std::clamp(row, 0, int(pg.entries.size()) - 1);
@@ -467,7 +505,7 @@ struct GameMenu::Impl
 				set(s, in.pad_control);
 				mode = Mode::Browse;
 			}
-			else if (in.key == 27)
+			else if (in.key == 27 || in.cancel)
 				mode = Mode::Browse;
 			return false;
 		case Mode::EditText:
@@ -496,13 +534,10 @@ struct GameMenu::Impl
 			break;
 		}
 
-		if (in.cancel)
-			return true;
-		if (in.page_prev || in.page_next)
-		{
-			change_page(in.page_next ? 1 : -1);
-			return false;
-		}
+		if(in.cancel && tab==0){session=true;return false;}
+		if (in.cancel) return true;
+		if (in.up && row==0 && mode==Mode::Browse) {cycleGroup(-1);return false;}
+		if (in.down && row+1==int(pg.entries.size())) {cycleGroup(1);return false;}
 		if (in.up && row > 0)
 			row--;
 		if (in.down && row + 1 < int(pg.entries.size()))
@@ -615,11 +650,13 @@ struct GameMenu::Impl
 	{
 		if (confirm_delete)
 		{
-			if (in.accept && file_row < int(files.size()))
+			if(in.left||in.right||in.up||in.down) destructive=!destructive;
+			if (in.accept && destructive && file_row < int(files.size()))
 			{
+				confirm_delete=false;
 				std::error_code ec;
 				fs::remove(files[size_t(file_row)].path, ec);
-				fs::remove(fs::path(files[size_t(file_row)].path.string() + ".png"), ec);
+				if (!ec) fs::remove(fs::path(files[size_t(file_row)].path.string() + ".png"), ec);
 				message = ec ? "Could not delete it: " + ec.message() : "Deleted " + files[size_t(file_row)].label + ".";
 				load_files(false);
 			}
@@ -654,7 +691,7 @@ struct GameMenu::Impl
 				return 2;
 			}
 			else
-				confirm_delete = true;
+				{ destructive=false; confirm_delete=true; }
 		}
 		return 0;
 	}
@@ -681,7 +718,7 @@ struct GameMenu::Impl
 				if (discs && f.slot == state.disc)
 					value = "In the drive";
 				if (focused && confirm_delete)
-					value = "A delete   B keep";
+					value = destructive?"Keep   [Delete]":"[Keep]   Delete";
 				if (focused)
 				{
 					ImGui::PushStyleColor(ImGuiCol_Button, confirm_delete ? IM_COL32(160, 30, 30, 255) : kBlue);
@@ -703,7 +740,7 @@ struct GameMenu::Impl
 				const float vw = ImGui::CalcTextSize(value.c_str()).x;
 				ImGui::GetWindowDrawList()->AddText(
 				    ImVec2(pos.x + row_w - line * 0.6f - vw, pos.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f),
-				    focused ? IM_COL32_WHITE : (f.path.empty() && !discs ? IM_COL32(120, 120, 120, 255) : kBlue),
+				    focused ? IM_COL32_WHITE : (f.path.empty() && !discs ? IM_COL32(120, 120, 120, 255) : console_menu::accent),
 				    value.c_str());
 				ImGui::PopID();
 				if (focused)
@@ -734,37 +771,37 @@ struct GameMenu::Impl
 	void draw_settings(float line, float full, float card_height)
 	{
 		ImGuiIO &io = ImGui::GetIO();
-		if (pages.empty())
-		{
-			ImGui::TextWrapped("%s", "The emulator's settings could not be read.");
-			ImGui::TextColored(kGrey, "%s", "B back");
+		if(restart){
+			ImGui::TextUnformatted("Restart this game?");
+			if(console_menu::button("Cancel",!destructive,line*2)) restart=false;
+			if(console_menu::button("Restart",destructive,line*2)) {command=TileRestart;restart=false;}
 			return;
 		}
+		int next=console_menu::tabs(tab);
+		if(next!=tab) selectTab(next);
+		if(session){
+			std::string slot="State slot     "+std::to_string(settings?settings->get_int("Scarab","StateSlot"):0);
+			const char* labels[]={"Screenshot",disc_enabled?"Change disc":"Change disc   (no other discs)",
+				"Restart game","Manage saves",slot.c_str(),"Emulation preferences"};
+			ImGui::BeginChild("session",{0,-line*1.7f});
+			for(int i=0;i<6;++i){
+				if(i==0||i==3) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(console_menu::heading),"%s",i?"SAVES & STORAGE":"GAME SESSION");
+				if(i==5 && (page<0 || page>=int(pages.size()) || group(pages[page].name)!=0)) continue;
+				if(console_menu::button(labels[i],sessionRow==i,line*1.8f)){sessionRow=i;sessionAction(1,true);}
+				if(i==sessionRow && sessionRow!=previous_row) ImGui::SetScrollHereY();
+			}
+			previous_row=sessionRow;
+			ImGui::EndChild();
+			ImGui::TextDisabled("LB / RB  Tabs    A  Select    B  Back");
+			return;
+		}
+		if(page<0 || pages.empty()){ImGui::TextWrapped("No options reported by the current core.");return;}
+		if(ImGui::SmallButton("<##previous")) cycleGroup(-1);
+		ImGui::SameLine();
+		if(ImGui::SmallButton(">##next")) cycleGroup(1);
+		ImGui::SameLine();
 		Page &pg = pages[size_t(page)];
-
-		// Page switcher: < LB   Video (1 of 12)   RB >
-		const std::string left = has_icons ? utf8(kIconChevronLeft) + " LB" : "< LB";
-		const std::string right = has_icons ? "RB " + utf8(kIconChevronRight) : "RB >";
-		char title[160];
-		std::snprintf(title, sizeof(title), "%s   (%d of %d)", pg.name.c_str(), page + 1, int(pages.size()));
-		const float arrow_w = line * 3.2f;
-		const float spacing = ImGui::GetStyle().ItemSpacing.x;
-		int turn = 0;
-		if (ImGui::Button(left.c_str(), ImVec2(arrow_w, line * 1.6f)))
-			turn = -1;
-		ImGui::SameLine();
-		ImGui::PushStyleColor(ImGuiCol_Button, kBlue);
-		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kBlue);
-		ImGui::PushStyleColor(ImGuiCol_ButtonActive, kBlue);
-		ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);
-		ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
-		ImGui::Button(title, ImVec2(std::max(1.0f, full - 2.0f * (arrow_w + spacing)), line * 1.6f));
-		ImGui::PopStyleVar();
-		ImGui::PopStyleColor(4);
-		ImGui::SameLine();
-		if (ImGui::Button(right.c_str(), ImVec2(arrow_w, line * 1.6f)))
-			turn = 1;
-
+		ImGui::TextUnformatted(pg.name.c_str());
 		const float row_h = line * 1.5f;
 		const float wanted = (row_h + ImGui::GetStyle().ItemSpacing.y) * float(pg.entries.size());
 		const float list_h = std::max(row_h * 3.0f, std::min(wanted, card_height - line * 12.5f));
@@ -804,7 +841,7 @@ struct GameMenu::Impl
 			                 ImVec2(pos.x + row_w - line * 0.4f, pos.y + row_h), true);
 			dl->AddText(ImVec2(pos.x + row_w - line * 0.6f - std::min(vw, max_vw),
 			                   pos.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f),
-			            focused ? IM_COL32_WHITE : (locked ? IM_COL32(120, 120, 120, 255) : kBlue), value.c_str());
+			            focused ? IM_COL32_WHITE : (locked ? IM_COL32(120, 120, 120, 255) : console_menu::accent), value.c_str());
 			dl->PopClipRect();
 			ImGui::PopID();
 			if (focused)
@@ -827,15 +864,14 @@ struct GameMenu::Impl
 		ImGui::PopTextWrapPos();
 		ImGui::EndChild();
 
-		const char *hint = "A change   Left / right adjust   LB / RB page   B back";
+		const char *hint = "A change   Left / right adjust   LB / RB tabs   B back";
 		if (mode == Mode::CapturePad)
 			hint = "Press the button or trigger to use   Esc cancels";
 		else if (mode == Mode::EditText)
 			hint = "Type, then Enter   Esc cancels";
 		ImGui::TextColored(kGrey, "%s", hint);
 
-		if (turn != 0 && mode == Mode::Browse)
-			change_page(turn);
+
 	}
 };
 
@@ -888,6 +924,8 @@ void GameMenu::set_saves(const SaveLocation &where)
 void GameMenu::open()
 {
 	impl->open = true;
+	impl->confirm_delete = false;
+	impl->restart = false;
 	impl->page_kind = Impl::PageKind::Main;
 	impl->item = 0;
 }
@@ -998,7 +1036,7 @@ MenuAction GameMenu::update(const MenuKeys &input, const MenuState &state, unsig
 		if (r == 2)
 			result = d.page_kind == PageKind::Discs ? MenuAction::ChangeDisc : MenuAction::LoadState;
 		else if (r == 1)
-			d.page_kind = PageKind::Main;
+			d.page_kind = d.item==TileSettings?PageKind::Settings:PageKind::Main;
 	}
 	else if (d.open)
 	{
@@ -1011,7 +1049,7 @@ MenuAction GameMenu::update(const MenuKeys &input, const MenuState &state, unsig
 	}
 
 	ImGui::NewFrame();
-	if (!d.open && d.toast_left > 0.0f)
+	if (d.toast_left > 0.0f)
 	{
 		// The toast: bottom left, in the menu's caption font.
 		d.toast_left -= std::max(seconds, 0.0f);
@@ -1034,129 +1072,39 @@ MenuAction GameMenu::update(const MenuKeys &input, const MenuState &state, unsig
 		ImGui::PopStyleVar(4);
 		ImGui::PopFont();
 	}
+	if(d.open) console_menu::shade();
 	if (d.open && d.page_kind == PageKind::Main)
 	{
-		// The Arcadia game menu, as Coppermine draws it (PopupMenu::Draw, RootPopupMenu).
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12 * scale, 12 * scale));
-		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10 * scale, 5 * scale));
-		ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6 * scale);
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8 * scale, 8 * scale));
-		ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f);
-		ImGui::PushStyleColor(ImGuiCol_WindowBg, kPaper);
-		ImGui::PushStyleColor(ImGuiCol_Text, kInk);
-		ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(238, 233, 226, 255));
-		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(210, 217, 250, 255));
-		ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(181, 193, 249, 255));
-		ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always,
-		                        ImVec2(0.5f, 0.5f));
-		ImGui::SetNextWindowSize(ImVec2(std::max(1.0f, std::min(720.0f * scale, io.DisplaySize.x - 16.0f)), 0),
-		                         ImGuiCond_Always);
-		ImGui::SetNextWindowBgAlpha(0.98f);
-		ImGui::PushFont(d.caption);
-		if (ImGui::Begin("###PopupMenu", nullptr,
-		                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-		                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav))
-		{
-			const float panel_width = ImGui::GetContentRegionAvail().x;
-			const float gap = ImGui::GetStyle().ItemSpacing.x;
-			const float tile_width = (panel_width - gap) / 2.0f;
-
-			ImGui::PushFont(d.medium);
-			ImGui::TextUnformatted("Game menu");
-			ImGui::PopFont();
-			ImGui::SameLine();
-			const float close_width = ImGui::CalcTextSize("x").x + 2.0f * ImGui::GetStyle().FramePadding.x;
-			ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - close_width));
-			if (ImGui::Button("x##CloseGameMenu"))
-				close_requested = true;
-			ImGui::TextColored(kGrey, "%s", state.launched_by_arcadia ? "ARCADIA / SCARAB" : "SCARAB");
-			ImGui::PushFont(d.tiles);
-			const float tile_height = ImGui::GetTextLineHeightWithSpacing() * 1.85f;
-			ImGui::PopFont();
-
-			auto tile = [&](int index, const std::string &label, float width, bool footer = false,
-			                bool disabled = false) {
-				ImGui::PushFont(d.tiles);
-				ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, footer ? 0.0f : 1.0f);
-				ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(179, 174, 165, 255));
-				const bool focused = d.item == index;
-				ImGui::PushStyleColor(ImGuiCol_Button, focused ? kBlue : kPaper);
-				ImGui::PushStyleColor(ImGuiCol_ButtonHovered, focused ? kBlue : IM_COL32(226, 231, 252, 255));
-				ImGui::PushStyleColor(ImGuiCol_ButtonActive, kBlue);
-				ImGui::PushStyleColor(ImGuiCol_Text, focused ? IM_COL32_WHITE
-				                                     : footer ? kBlue
-				                                     : disabled ? IM_COL32(160, 156, 150, 255)
-				                                                : kInk);
-				if (disabled)
-				{
-					ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kPaper);
-					ImGui::PushStyleColor(ImGuiCol_ButtonActive, kPaper);
-				}
-				ImGui::PushID(index);
-				const bool pressed = ImGui::Button(label.c_str(), ImVec2(width, tile_height)) && !disabled;
-				if (!disabled && ImGui::IsItemHovered() && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f))
-					d.item = index;
-				ImGui::PopID();
-				ImGui::PopStyleColor(disabled ? 7 : 5);
-				ImGui::PopStyleVar();
-				ImGui::PopFont();
-				if (pressed)
-					chosen = index;
+		ImGui::PushFont(d.tiles);
+		console_menu::Skin skin;
+		console_menu::Layout l;
+		l.position(false);
+		if(ImGui::Begin("###PopupMenu", nullptr,console_menu::flags|ImGuiWindowFlags_NoNav)){
+			float h=std::max(ImGui::GetFrameHeight(),l.h*.088f);
+			console_menu::art(std::max(1.f,ImGui::GetContentRegionAvail().y-5*h-7*ImGui::GetStyle().ItemSpacing.y-2));
+			auto tile=[&](int i,ImWchar icon,const char* name){
+				if(console_menu::button(d.fa_label(icon,name).c_str(),d.item==i,h)) {d.item=i;chosen=i;}
 			};
-
-			tile(TileResume, d.fa_label(kFaCirclePlay, "Resume game"), panel_width);
-			tile(TileSave, d.fa_label(kFaDownload, "Save state"), tile_width);
-			ImGui::SameLine();
-			tile(TileLoad, d.fa_label(kFaClockRotateLeft, "Load state"), tile_width);
-			tile(TileControllers, d.fa_label(kFaGamepad, "Controllers"), tile_width);
-			ImGui::SameLine();
-			tile(TileSettings, d.fa_label(kFaGears, "Settings"), tile_width);
-			tile(TileChangeDisc, d.fa_label(kFaCompactDisc, "Change disc"), tile_width, false, !d.disc_enabled);
-			ImGui::SameLine();
-			tile(TileScreenshot, d.fa_label(kFaCamera, "Screenshot"), tile_width);
-			tile(TileRestart, d.fa_label(kFaArrowsRotate, "Restart game"), tile_width);
-			ImGui::SameLine();
-			tile(TileManageSaves, d.fa_label(kFaFloppyDisk, "Manage saves"), tile_width);
-			ImGui::Spacing();
+			tile(TileResume,kFaCirclePlay,"Resume game");
+			tile(TileSave,kFaDownload,"Save state");
+			tile(TileLoad,kFaClockRotateLeft,"Load state");
+			tile(TileSettings,kFaGears,"Settings");
 			ImGui::Separator();
-			tile(kFooter, d.fa_label(kFaArrowLeft, state.launched_by_arcadia ? "Return to library" : "Quit Scarab"),
-			     panel_width, true);
+			tile(kFooter,kFaArrowLeft,state.launched_by_arcadia?"Return to library":"Quit Scarab");
 		}
 		ImGui::End();
 		ImGui::PopFont();
-		ImGui::PopStyleColor(5);
-		ImGui::PopStyleVar(7);
 	}
 	else if (d.open)
 	{
-		// Scarab's own pages: Settings, Load state, Manage saves, Change disc.
 		ImGui::PushFont(d.body);
-		const float line = ImGui::GetTextLineHeightWithSpacing();
-		const float card_width = std::max(1.0f, std::min(line * 39.0f, io.DisplaySize.x - line));
-		const float card_height = std::max(1.0f, io.DisplaySize.y - line);
-		ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always,
-		                        ImVec2(0.5f, 0.5f));
-		ImGui::SetNextWindowSizeConstraints(ImVec2(card_width, 0), ImVec2(card_width, card_height));
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, line * 0.55f);
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(line * 0.65f, line * 0.65f));
-		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(line * 0.45f, line * 0.4f));
-		ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, line * 0.3f);
-		ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-		ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
-		ImGui::PushStyleColor(ImGuiCol_WindowBg, kPaper);
-		ImGui::PushStyleColor(ImGuiCol_ChildBg, kPaper);
-		ImGui::PushStyleColor(ImGuiCol_Text, kInk);
-		ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(179, 174, 165, 255));
-		ImGui::PushStyleColor(ImGuiCol_Button, kPaper);
-		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(226, 231, 252, 255));
-		ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(210, 218, 252, 255));
-		if (ImGui::Begin("Scarab page###ScarabPage", nullptr,
-		                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
-		                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
-		                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove |
-		                     ImGuiWindowFlags_NoScrollbar))
+		console_menu::Skin skin;
+		console_menu::Layout l;
+		const float card_height=l.h;
+		const float line=ImGui::GetTextLineHeightWithSpacing();
+		console_menu::parentCard(state.launched_by_arcadia?"Return to library":"Quit Scarab");
+		l.position(true);
+		if(ImGui::Begin("###ScarabPage",nullptr,console_menu::flags|ImGuiWindowFlags_NoNav))
 		{
 			const char *title = d.page_kind == PageKind::Settings ? "Settings"
 			                    : d.page_kind == PageKind::States ? "Load state"
@@ -1167,10 +1115,7 @@ MenuAction GameMenu::update(const MenuKeys &input, const MenuState &state, unsig
 			ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - line));
 			if (ImGui::SmallButton("x##ClosePage"))
 			{
-				if (d.page_kind == PageKind::Settings)
-					d.close_settings();
-				else
-					d.page_kind = PageKind::Main;
+				close_requested=true;
 			}
 			ImGui::TextColored(kGrey, "%s", state.launched_by_arcadia ? "ARCADIA / SCARAB" : "SCARAB");
 			const float full = ImGui::GetContentRegionAvail().x;
@@ -1180,8 +1125,7 @@ MenuAction GameMenu::update(const MenuKeys &input, const MenuState &state, unsig
 				d.draw_files(state, line, full, card_height);
 		}
 		ImGui::End();
-		ImGui::PopStyleColor(7);
-		ImGui::PopStyleVar(6);
+		if(d.command>=0){chosen=d.command;d.command=-1;}
 		ImGui::PopFont();
 		if (d.pending_click == 2)
 			result = d.page_kind == PageKind::Discs ? MenuAction::ChangeDisc : MenuAction::LoadState;

@@ -670,10 +670,11 @@ int main(int argc, char **argv)
 		{
 			menu.notify("Could not save the state");
 			logf("Could not save state %d", s);
-			return;
+			return false;
 		}
 		logf("Saved state %d", s);
 		menu.notify("State saved to slot " + std::to_string(s));
+		return true;
 	};
 	auto load_state = [&](int s) {
 		std::vector<uint8_t> data;
@@ -754,7 +755,7 @@ int main(int argc, char **argv)
 		if (hot.menu && !headless)
 		{
 			if (menu.is_open())
-				menu.close();
+				keys.cancel = true;
 			else
 				menu.open();
 		}
@@ -807,8 +808,7 @@ int main(int argc, char **argv)
 				menu.close();
 				break;
 			case MenuAction::SaveState:
-				menu.close();
-				save_state(slot());
+				if (save_state(slot())) menu.close();
 				break;
 			case MenuAction::LoadState:
 				settings.set("Scarab", "StateSlot", std::to_string(menu.chosen_slot()));

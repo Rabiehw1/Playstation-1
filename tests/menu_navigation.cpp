@@ -1,4 +1,5 @@
-// Windows menu smoke test. Build against the same ImGui, menu and settings sources as Scarab.
+// Windows menu smoke test. Link Scarab's ImGui, menu, settings, scarab.rc,
+// windowscodecs and ole32 to test the same embedded PNG as the application.
 #include "menu.h"
 #include "imgui.h"
 #include <cassert>
@@ -14,11 +15,19 @@ int main() {
         s.fallback="false";
         settings.define(s);
     }
+    int artworkUploads = 0;
     GameMenu menu;
-    menu.init("", [](const unsigned char*,int,int){return uintptr_t(1);},[](uintptr_t){});
+    menu.init("", [&](const unsigned char* pixels, int width, int height) {
+        if (width == 1344 && height == 756) {
+            assert(pixels);
+            ++artworkUploads;
+            return uintptr_t(2);
+        }
+        return uintptr_t(1);
+    }, [](uintptr_t){});
     menu.set_settings(&settings,[](const Setting&){});
     MenuState state;
-    for(int width:{640,960,1600}) {
+    for(int width:{640,960,1600,3840}) {
         auto press=[&](bool MenuKeys::*key) {
             MenuKeys in{};
             if(key) in.*key=true;
@@ -28,6 +37,12 @@ int main() {
         };
         menu.open();
         press(nullptr);
+        assert(artworkUploads == 1);
+        bool drewArtwork = false;
+        for (const ImDrawList* list : menu.draw_data()->CmdLists)
+            for (const auto& cmd : list->CmdBuffer)
+                if (cmd.GetTexID() == ImTextureID(2)) drewArtwork = true;
+        assert(drewArtwork);
         press(&MenuKeys::down);
         assert(press(&MenuKeys::accept)==MenuAction::SaveState);
         press(&MenuKeys::down);

@@ -45,7 +45,7 @@ target_compile_definitions(scarab-imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS 
 if(WIN32)
     enable_language(RC)
     add_executable(scarab WIN32 src/power-on.cpp src/scarab.rc)
-    target_link_libraries(scarab PRIVATE mfuuid uuid)
+    target_link_libraries(scarab PRIVATE mfuuid uuid windowscodecs)
 else()
     add_executable(scarab)
 endif()

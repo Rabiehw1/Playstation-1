@@ -6,6 +6,15 @@
 //
 // Ported from Reality's menu. Copyright (C) 2026 Scarab contributors. GPL-2.0-or-later.
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+#endif
+
 #include "menu.h"
 
 #include <algorithm>
@@ -140,6 +149,53 @@ struct GameMenu::Impl
 	std::function<uintptr_t(const unsigned char *, int, int)> create_texture;
 	std::function<void(uintptr_t)> destroy_texture;
 	uintptr_t font_texture = 0;
+	uintptr_t artwork = 0;
+
+	// Decode the original PNG once, with the game's OpenGL context current.
+	// The font atlas may be rebuilt on resize independently of this texture.
+	void load_artwork()
+	{
+#ifdef _WIN32
+		if (artwork || !create_texture)
+			return;
+		HRSRC resource = FindResourceW(nullptr, MAKEINTRESOURCEW(101), MAKEINTRESOURCEW(10));
+		if (!resource)
+			return;
+		const DWORD length = SizeofResource(nullptr, resource);
+		auto bytes = static_cast<BYTE *>(LockResource(LoadResource(nullptr, resource)));
+		if (!bytes || !length)
+			return;
+
+		const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+		if (FAILED(init) && init != RPC_E_CHANGED_MODE)
+			return;
+		struct Apartment
+		{
+			bool owned;
+			~Apartment() { if (owned) CoUninitialize(); }
+		} apartment{SUCCEEDED(init)};
+
+		using Microsoft::WRL::ComPtr;
+		ComPtr<IWICImagingFactory> factory;
+		ComPtr<IWICStream> stream;
+		ComPtr<IWICBitmapDecoder> decoder;
+		ComPtr<IWICBitmapFrameDecode> frame;
+		ComPtr<IWICFormatConverter> rgba;
+		UINT w = 0, h = 0;
+		if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+		                            IID_PPV_ARGS(factory.GetAddressOf()))) ||
+		    FAILED(factory->CreateStream(&stream)) || FAILED(stream->InitializeFromMemory(bytes, length)) ||
+		    FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder)) ||
+		    FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&w, &h)) ||
+		    w != 1344 || h != 756 || FAILED(factory->CreateFormatConverter(&rgba)) ||
+		    FAILED(rgba->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone,
+		                            nullptr, 0.0, WICBitmapPaletteTypeCustom)))
+			return;
+		std::vector<BYTE> pixels(w * h * 4);
+		if (SUCCEEDED(rgba->CopyPixels(nullptr, w * 4, UINT(pixels.size()), pixels.data())))
+			artwork = create_texture(pixels.data(), int(w), int(h));
+#endif
+	}
 	std::string text_font, icon_font, menu_fonts;
 	ImGuiContext *context = nullptr;
 	float font_px = 0.0f;
@@ -189,6 +245,8 @@ struct GameMenu::Impl
 			ImGui::SetCurrentContext(context);
 			if (font_texture && destroy_texture)
 				destroy_texture(font_texture);
+			if (artwork && destroy_texture)
+				destroy_texture(artwork);
 			ImGui::SetCurrentContext(previous == context ? nullptr : previous);
 			ImGui::DestroyContext(context);
 		}
@@ -923,6 +981,7 @@ void GameMenu::set_saves(const SaveLocation &where)
 
 void GameMenu::open()
 {
+	impl->load_artwork();
 	impl->open = true;
 	impl->confirm_delete = false;
 	impl->restart = false;
@@ -1081,7 +1140,7 @@ MenuAction GameMenu::update(const MenuKeys &input, const MenuState &state, unsig
 		l.position(false);
 		if(ImGui::Begin("###PopupMenu", nullptr,console_menu::flags|ImGuiWindowFlags_NoNav)){
 			float h=std::max(ImGui::GetFrameHeight(),l.h*.088f);
-			console_menu::art(std::max(1.f,ImGui::GetContentRegionAvail().y-5*h-7*ImGui::GetStyle().ItemSpacing.y-2));
+			console_menu::art(ImTextureID(d.artwork), std::max(1.f,ImGui::GetContentRegionAvail().y-5*h-7*ImGui::GetStyle().ItemSpacing.y-2));
 			auto tile=[&](int i,ImWchar icon,const char* name){
 				if(console_menu::button(d.fa_label(icon,name).c_str(),d.item==i,h)) {d.item=i;chosen=i;}
 			};
@@ -1102,7 +1161,7 @@ MenuAction GameMenu::update(const MenuKeys &input, const MenuState &state, unsig
 		console_menu::Layout l;
 		const float card_height=l.h;
 		const float line=ImGui::GetTextLineHeightWithSpacing();
-		console_menu::parentCard(state.launched_by_arcadia?"Return to library":"Quit Scarab");
+		console_menu::parentCard(ImTextureID(d.artwork), state.launched_by_arcadia?"Return to library":"Quit Scarab");
 		l.position(true);
 		if(ImGui::Begin("###ScarabPage",nullptr,console_menu::flags|ImGuiWindowFlags_NoNav))
 		{

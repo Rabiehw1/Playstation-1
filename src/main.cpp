@@ -46,6 +46,7 @@
 #include <shlobj.h>
 #endif
 
+#include "arcadia_tv.h"
 #include "audio.h"
 #include "power-on.h"
 #include "core.h"
@@ -569,7 +570,7 @@ int main(int argc, char **argv)
 	VideoConfig vc;
 	vc.width = settings.get_int("Video-Scarab", "WindowWidth");
 	vc.height = settings.get_int("Video-Scarab", "WindowHeight");
-	vc.fullscreen = force_fullscreen >= 0 ? force_fullscreen == 1 : settings.get_bool("Video-Scarab", "Fullscreen");
+	vc.fullscreen = arcadia_tv::active() || (force_fullscreen >= 0 ? force_fullscreen == 1 : settings.get_bool("Video-Scarab", "Fullscreen"));
 	vc.vsync = settings.get_bool("Video-Scarab", "VSync") && !headless;
 	vc.smooth = settings.get_bool("Video-Scarab", "Smooth");
 	vc.stretch = settings.get_bool("Video-Scarab", "Stretch");
@@ -752,7 +753,12 @@ int main(int argc, char **argv)
 		if (hot.fullscreen)
 			video.set_fullscreen(!video.fullscreen());
 
-		if (hot.menu && !headless)
+		if (!headless && arcadia_tv::take_pause(!power_on_active()))
+		{
+			if (!menu.is_open())
+				menu.open();
+		}
+		else if (hot.menu && !headless)
 		{
 			if (menu.is_open())
 				keys.cancel = true;

@@ -2,6 +2,8 @@
 //
 // Copyright (C) 2026 Scarab contributors. GPL-2.0-or-later.
 #include "video.h"
+#include "arcadia_tv.h"
+#include "tv_presenter.h"
 #include "power-on.h"
 #include "gl.h"
 #include "libretro.h"
@@ -64,6 +66,9 @@ unsigned compile(GLenum type, const char *source, std::string &error)
 unsigned white_texture = 0;
 } // namespace
 
+Video::Video() = default;
+Video::~Video() = default;
+
 bool Video::open(const VideoConfig &config, std::string &error)
 {
 	config_ = config;
@@ -105,14 +110,44 @@ bool Video::open(const VideoConfig &config, std::string &error)
 		return false;
 	gl::ClearColor(0, 0, 0, 1);
 	gl::Clear(GL_COLOR_BUFFER_BIT);
-	SDL_GL_SwapWindow(window_);
+#ifdef _WIN32
+	if (arcadia_tv::active() && !config.hidden)
+	{
+		tv_ = std::make_unique<TVPresenter>();
+		if (!tv_->open(window_))
+		{
+			logf("TV: DXGI interop unavailable, using the OpenGL window");
+			tv_.reset();
+		}
+	}
+#endif
+	swap();
 	return true;
+}
+
+void Video::swap()
+{
+#ifdef _WIN32
+	if (tv_)
+	{
+		int w, h;
+		drawable_size(w, h);
+		if (tv_->present(w, h, config_.vsync))
+			return;
+		logf("TV: DXGI presentation failed, restoring OpenGL swaps");
+		tv_.reset();
+	}
+#endif
+	SDL_GL_SwapWindow(window_);
 }
 
 void Video::close()
 {
 	if (context_)
 	{
+#ifdef _WIN32
+		tv_.reset();
+#endif
 		if (intro_fbo_) gl::DeleteFramebuffers(1, &intro_fbo_);
 		if (intro_tex_) gl::DeleteTextures(1, &intro_tex_);
 		if (fbo_)
@@ -319,7 +354,7 @@ void Video::present(float aspect, ImDrawData *overlay, float veil)
 			gl::BlitFramebuffer(0, 0, 1280, 720, x, h - y, w - x, y, GL_COLOR_BUFFER_BIT, GL_LINEAR);
 			gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
 		}
-		SDL_GL_SwapWindow(window_);
+		swap();
 		return;
 	}
 	if (intro_fbo_)
@@ -365,7 +400,7 @@ void Video::present(float aspect, ImDrawData *overlay, float veil)
 		gl::Disable(GL_BLEND);
 		gl::Disable(GL_SCISSOR_TEST);
 	}
-	SDL_GL_SwapWindow(window_);
+	swap();
 }
 
 bool Video::read_frame(std::vector<uint8_t> &rgb, int &width, int &height)

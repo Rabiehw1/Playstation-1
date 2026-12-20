@@ -88,6 +88,29 @@ the automated tests (`scarab --headless --frames N --dump DIR`); Linux is not re
 `tests/hello` is a small PlayStation program of our own that the release build runs to
 check the picture and the controller end to end.
 
+## Windows TV presentation check
+
+In an Arcadia TV session, Scarab renders the opening, game and menu in OpenGL and
+presents the completed frame through a windowed DXGI swap chain when the driver
+supports WGL_NV_DX_interop2. This keeps the copy on the GPU. Check the log for
+`TV: sharing`. If interop is unavailable or fails, the frontend logs the failure
+and uses its normal OpenGL swaps. Desktop and headless launches use the original
+path.
+
+After changing fullscreen, presentation, opening playback or the TV adapter, run
+the following test on Windows with the SDL2 runtime beside the test binary.
+
+```powershell
+cmake --build build --target scarab-tv-test
+./build/bin/scarab-tv-test.exe
+```
+
+The hidden test checks the shared texture, top and bottom colors, repeated frames,
+resizing and reopening with both VSync settings. It requires a compatible GPU.
+Verify capture separately in Moonlight. Watch the entire Arcadia and Scarab
+openings, confirm the game changes on screen, open Guide, resume and return to
+the library. Confirm that a normal desktop launch retains its own display settings.
+
 ## Licence
 
 GPL-2.0 (see `LICENSE`), as Beetle PSX. Third-party parts and their licences are listed

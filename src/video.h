@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -29,9 +30,12 @@ struct VideoConfig
 	std::string title = "Scarab";
 };
 
+class TVPresenter;
 class Video
 {
 public:
+	Video();
+	~Video();
 	bool open(const VideoConfig &config, std::string &error);
 	void close();
 	SDL_Window *window() const { return window_; }
@@ -65,6 +69,10 @@ public:
 	void destroy_texture(uintptr_t texture);
 
 private:
+	void swap();
+#ifdef _WIN32
+	std::unique_ptr<TVPresenter> tv_;
+#endif
 	VideoConfig config_;
 	SDL_Window *window_ = nullptr;
 	SDL_GLContext context_ = nullptr;

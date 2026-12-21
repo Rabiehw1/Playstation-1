@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "private_tv/sdl_tv.h"
 namespace scarab
 {
 const std::array<Binding, 16> &bindings()
@@ -114,6 +115,7 @@ void Input::shutdown()
 
 void Input::open_pad(int joystick_index)
 {
+	if (!tv_pad::allow(joystick_index)) return;
 	const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(joystick_index);
 	if (port_of(id) >= 0)
 		return;

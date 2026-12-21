@@ -3,6 +3,8 @@
 // Copyright (C) 2026 Scarab contributors. GPL-2.0-or-later.
 #include "audio.h"
 #include "log.h"
+#include "private_tv/tv_sound.h"
+static tv_pcm::sink privateSound;
 
 #include <algorithm>
 #include <cmath>
@@ -21,6 +23,12 @@ bool Audio::open(double core_rate, int latency_ms)
 	want.format = AUDIO_F32SYS;
 	want.channels = 2;
 	want.samples = 512;
+	if (tv_pcm::enabled()) {
+		out_rate_ = 48000;
+		core_rate_ = core_rate > 0 ? core_rate : 44100.0;
+		target_ = std::clamp(latency_ms,16,500) / 1000.0;
+		return privateSound.start(48000);
+	}
 	device_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
 	if (!device_)
 	{
@@ -37,6 +45,7 @@ bool Audio::open(double core_rate, int latency_ms)
 
 void Audio::close()
 {
+	privateSound.stop();
 	if (device_)
 		SDL_CloseAudioDevice(device_);
 	device_ = 0;
@@ -58,12 +67,14 @@ void Audio::pause(bool p)
 
 void Audio::clear()
 {
+	privateSound.clear();
 	if (device_)
 		SDL_ClearQueuedAudio(device_);
 }
 
 double Audio::queued() const
 {
+	if (tv_pcm::enabled()) return privateSound.queued() / 192000.0;
 	if (!device_)
 		return 0.0;
 	return double(SDL_GetQueuedAudioSize(device_)) / (double(out_rate_) * 2.0 * sizeof(float));
@@ -71,7 +82,7 @@ double Audio::queued() const
 
 void Audio::push(const int16_t *stereo, size_t frames)
 {
-	if (!device_ || !frames)
+	if ((!device_ && !tv_pcm::enabled()) || !frames)
 		return;
 	// Too much queued (after a stall, or while fast-forwarding): drop this batch.
 	const double q = queued();
@@ -106,6 +117,14 @@ void Audio::push(const int16_t *stereo, size_t frames)
 	phase_ = phase;
 	last_[0] = prev[0];
 	last_[1] = prev[1];
+	if (tv_pcm::enabled()) {
+		std::vector<int16_t> samples(buffer_.size());
+		std::transform(buffer_.begin(),buffer_.end(),samples.begin(),[](float v){
+			return int16_t(std::clamp(v,-1.f,1.f)*32767.f);
+		});
+		privateSound.put(samples.data(),int(samples.size()*sizeof(int16_t)));
+		return;
+	}
 	SDL_QueueAudio(device_, buffer_.data(), Uint32(buffer_.size() * sizeof(float)));
 }
 } // namespace scarab

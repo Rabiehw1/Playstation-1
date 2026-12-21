@@ -61,6 +61,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
+#include "private_tv/sdl_tv.h"
 namespace fs = std::filesystem;
 using namespace scarab;
 
@@ -488,6 +489,7 @@ int main(int argc, char **argv)
 #endif
 	SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 	SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
+	if (!tv_pad::prepare()) return 2;
 	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0)
 	{
 		logf("SDL: %s", SDL_GetError());
@@ -735,6 +737,7 @@ int main(int argc, char **argv)
 		SDL_Event e;
 		while (SDL_PollEvent(&e))
 		{
+			if (tv_pad::reject(e)) continue;
 			if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_CLOSE)
 				hot.quit = true;
 			if (power_on_active() && e.type != SDL_QUIT && e.type != SDL_CONTROLLERDEVICEADDED &&

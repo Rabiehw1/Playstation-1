@@ -29,6 +29,7 @@
 #endif
 
 
+#include "private_tv/tv_sound.h"
 namespace fs = std::filesystem;
 using Microsoft::WRL::ComPtr;
 namespace {
@@ -116,6 +117,7 @@ bool sample(IMFSourceReader* reader, DWORD id, Bytes& out, bool& end)
 
 
 struct Audio {
+    tv_pcm::sink privateAudio;
 #ifdef POWER_ON_SDL3
     SDL_AudioStream *device = nullptr;
     ~Audio() { if (device) SDL_DestroyAudioStream(device); }
@@ -131,7 +133,7 @@ struct Audio {
     }
     bool queued() const { return device && SDL_GetAudioStreamQueued(device) > 0; }
 #else
-    bool queued() const { return device && SDL_GetQueuedAudioSize(device); }
+    bool queued() { return tv_pcm::enabled() ? privateAudio.queued() > 0 : device && SDL_GetQueuedAudioSize(device); }
 
 	SDL_AudioDeviceID device = 0;
 	~Audio() { close(); }
@@ -149,11 +151,12 @@ struct Audio {
 		spec.format = AUDIO_S16LSB;
 		spec.channels = 2;
 		spec.samples = 512;
-		device = SDL_OpenAudioDevice(nullptr, 0, &spec, nullptr, 0);
-		if (!device) return false;
+		if (!tv_pcm::enabled()) device = SDL_OpenAudioDevice(nullptr, 0, &spec, nullptr, 0);
+		if (!device && !tv_pcm::enabled()) return false;
 		Bytes scaled(pcm.size());
 		SDL_MixAudioFormat(scaled.data(), pcm.data(), spec.format, Uint32(pcm.size()),
 						   std::min(volume, 100) * SDL_MIX_MAXVOLUME / 100);
+		if (tv_pcm::enabled()) return privateAudio.start(rate) && privateAudio.put(scaled.data(), int(scaled.size()));
 		if (SDL_QueueAudio(device, scaled.data(), Uint32(scaled.size())) < 0) return false;
 		SDL_PauseAudioDevice(device, 0);
 		return true;
@@ -283,7 +286,7 @@ bool tick(Stream &m, int volume) {
     if (held) m.neutral = 0;
     else if (!m.neutral) m.neutral = now;
     if (!skip) m.armed = true;
-    const bool requested = m.armed && skip && SDL_GetKeyboardFocus();
+    const bool requested = m.armed && skip && (tv_pcm::enabled() || SDL_GetKeyboardFocus());
     const unsigned duration = m.lengthMs.load();
     const auto elapsed = m.start ? now - m.start : 0;
     if (!m.ending && (requested || (elapsed >= duration &&

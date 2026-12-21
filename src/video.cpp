@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "private_tv/sdl_tv.h"
 namespace scarab
 {
 namespace
@@ -79,7 +80,8 @@ bool Video::open(const VideoConfig &config, std::string &error)
 	SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
 	SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
 	Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
-	if (config.hidden)
+	if (tv_pad::private_session()) flags |= SDL_WINDOW_HIDDEN | SDL_WINDOW_BORDERLESS;
+	else if (config.hidden)
 		flags |= SDL_WINDOW_HIDDEN;
 	else if (config.fullscreen)
 		flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
@@ -90,6 +92,7 @@ bool Video::open(const VideoConfig &config, std::string &error)
 		error = std::string("could not open a window: ") + SDL_GetError();
 		return false;
 	}
+	if (tv_pad::private_session() && !config.hidden && !tv_pad::attach(window_)) return false;
 	context_ = SDL_GL_CreateContext(window_);
 	if (!context_)
 	{
@@ -127,6 +130,7 @@ bool Video::open(const VideoConfig &config, std::string &error)
 
 void Video::swap()
 {
+	if (tv_pad::private_session() && !config_.hidden) private_tv::follow_display(window_);
 #ifdef _WIN32
 	if (tv_)
 	{
@@ -444,7 +448,7 @@ void Video::set_vsync(bool on)
 void Video::set_fullscreen(bool on)
 {
 	if (window_ && !config_.hidden)
-		SDL_SetWindowFullscreen(window_, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+		if (!tv_pad::private_session()) SDL_SetWindowFullscreen(window_, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
 }
 
 bool Video::fullscreen() const

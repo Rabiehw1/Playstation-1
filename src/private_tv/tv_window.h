@@ -17,22 +17,23 @@ inline void follow_display(SDL_Window *window) {
     if (!SDL_GetWindowWMInfo(window, &wm) || wm.subsystem != SDL_SYSWM_WINDOWS) return;
     HWND hwnd = wm.info.win.window;
     RECT bounds {};
-    MONITORINFO mi {};
-    mi.cbSize = sizeof(mi);
-    if (!GetWindowRect(hwnd, &bounds)) return;
-    int width = 0, height = 0;
-    SDL_GetWindowSize(window, &width, &height);
-    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL), &mi) &&
-        EqualRect(&mi.rcMonitor, &bounds) && width == bounds.right-bounds.left &&
-        height == bounds.bottom-bounds.top && !(mi.dwFlags & MONITORINFOF_PRIMARY)) return;
-
     MONITORINFOEXW tv {};
-    if (!locate(tv)) return;
+    if (!GetWindowRect(hwnd, &bounds) || !locate(tv)) return;
     const RECT &r = tv.rcMonitor;
-    if (width != r.right-r.left || height != r.bottom-r.top)
+    // Native bounds are physical pixels. SDL's cached size can be in
+    // logical units after a DPI change, so never compare the two here.
+    static thread_local HWND last = nullptr;
+    static thread_local RECT previous = {};
+    const bool changed = last != hwnd || !EqualRect(&previous, &r);
+    if (!changed && EqualRect(&bounds, &r)) return;
+    // This borderless SDL2 window does not emit SIZE_CHANGED when
+    // repositioned by Win32 alone. Notify SDL once per actual mode change.
+    if (changed)
         SDL_SetWindowSize(window, r.right-r.left, r.bottom-r.top);
-    // SDL_SetWindowSize can clear the Win32 topmost style. Restore it on the visible surface.
-    SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, r.right-r.left, r.bottom-r.top,
-                 SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    if (SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, r.right-r.left, r.bottom-r.top,
+                     SWP_NOACTIVATE | SWP_NOOWNERZORDER)) {
+        previous = r;
+        last = hwnd;
+    }
 }
 }

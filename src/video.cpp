@@ -285,6 +285,29 @@ void Video::frame(const void *data, unsigned width, unsigned height, size_t pitc
 void Video::drawable_size(int &w, int &h) const
 {
 	SDL_GL_GetDrawableSize(window_, &w, &h);
+#ifdef _WIN32
+	if (tv_pad::private_session() && !config_.hidden)
+	{
+		// SDL2 can cache the old logical bounds across a per-monitor DPI
+		// transition. The shared DXGI surface must match the actual client.
+		SDL_SysWMinfo info{};
+		SDL_VERSION(&info.version);
+		RECT client{};
+		if (SDL_GetWindowWMInfo(window_, &info) && info.subsystem == SDL_SYSWM_WINDOWS &&
+		    GetClientRect(info.info.win.window, &client) && client.right > 0 && client.bottom > 0)
+		{
+			w = client.right;
+			h = client.bottom;
+		}
+		static thread_local int last_width = 0, last_height = 0;
+		if (w != last_width || h != last_height)
+		{
+			last_width = w;
+			last_height = h;
+			logf("Private TV drawable: %d x %d", w, h);
+		}
+	}
+#endif
 }
 
 void Video::fill(float x0, float y0, float x1, float y1, float alpha, int width, int height)

@@ -7,6 +7,9 @@ namespace tv_pad {
 inline bool prepare() {
     if (!private_session()) return true;
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
+    // SDL2 derives resize support from WS_THICKFRAME at creation.
+    // Without this it pins the client to its old size in WM_NCCALCSIZE.
+    SDL_SetHintWithPriority("SDL_BORDERLESS_RESIZABLE_STYLE", "1", SDL_HINT_OVERRIDE);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     static thread_local private_tv::ActivationGuard guard;
     MONITORINFOEXW display{};
@@ -17,6 +20,7 @@ inline bool attach(SDL_Window *window) {
     MONITORINFOEXW monitor{};
     if (!private_tv::locate(monitor)) return false;
     const auto &r = monitor.rcMonitor;
+    SDL_SetWindowResizable(window, SDL_TRUE);
     SDL_SetWindowPosition(window, r.left, r.top);
     SDL_SetWindowSize(window, r.right-r.left, r.bottom-r.top);
     SDL_ShowWindow(window);

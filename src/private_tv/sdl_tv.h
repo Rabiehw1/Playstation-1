@@ -14,6 +14,12 @@ inline bool prepare() {
            private_tv::locate(display) && guard.install();
 }
 inline bool attach(SDL_Window *window) {
+    MONITORINFOEXW monitor{};
+    if (!private_tv::locate(monitor)) return false;
+    const auto &r = monitor.rcMonitor;
+    SDL_SetWindowPosition(window, r.left, r.top);
+    SDL_SetWindowSize(window, r.right-r.left, r.bottom-r.top);
+    SDL_ShowWindow(window);
     SDL_SysWMinfo info{};
     SDL_VERSION(&info.version);
     return SDL_GetWindowWMInfo(window, &info) && private_tv::place(info.info.win.window);
